@@ -469,7 +469,9 @@ const GO_INITIALISMS: &[&str] = &[
     "ttl", "udp", "ui", "uid", "uri", "url", "utf8", "uuid", "vat", "vm", "xml",
 ];
 
-/// `order_id` -> `OrderID`, `service_limits` -> `ServiceLimits`.
+/// `order_id` -> `OrderID`, `service_limits` -> `ServiceLimits`. A word
+/// already in capitals stays that way, as Go spells initialisms: `"CA"` ->
+/// `CA`, `"USD"` -> `USD`.
 fn go_name(s: &str) -> String {
     let mut out = String::new();
     for part in s
@@ -477,7 +479,10 @@ fn go_name(s: &str) -> String {
         .filter(|p| !p.is_empty())
     {
         let lower = part.to_ascii_lowercase();
-        if GO_INITIALISMS.contains(&lower.as_str()) {
+        let capitals = part.len() > 1
+            && part.chars().any(|c| c.is_ascii_uppercase())
+            && !part.chars().any(|c| c.is_ascii_lowercase());
+        if capitals || GO_INITIALISMS.contains(&lower.as_str()) {
             out.push_str(&lower.to_ascii_uppercase());
         } else {
             out.push_str(&pascal(part));
@@ -700,5 +705,9 @@ mod tests {
         assert_eq!(go_name("billing/refunds"), "BillingRefunds");
         assert_eq!(go_name("2-day"), "V2Day");
         assert_eq!(go_name("api_url"), "APIURL");
+        assert_eq!(go_name("CA"), "CA");
+        assert_eq!(go_name("USD_rate"), "USDRate");
+        assert_eq!(go_name("A"), "A");
+        assert_eq!(go_name("changed_mind"), "ChangedMind");
     }
 }

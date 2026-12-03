@@ -1,0 +1,18 @@
+[package]
+name = "bree-ffi"
+description = "The Bree engine behind a C ABI, for embedding in Go and other languages that can call C."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "bree"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bree-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

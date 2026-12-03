@@ -121,6 +121,25 @@ fn walk(
     }
 }
 
+/// Keep the files a rules directory is made of: `.luau` files other than
+/// `.d.luau` definitions, not dotfiles and not inside dot-folders. Paths use
+/// `/` and line endings become LF. For sources that did not come from
+/// [`read_dir`], such as files another language embedded.
+pub fn select(files: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    files
+        .into_iter()
+        .map(|(path, text)| (path.replace('\\', "/"), text))
+        .filter(|(path, _)| {
+            path.ends_with(".luau")
+                && !path.ends_with(".d.luau")
+                && !path
+                    .split('/')
+                    .any(|part| part.is_empty() || part.starts_with('.'))
+        })
+        .map(|(path, text)| (path, text.replace("\r\n", "\n")))
+        .collect()
+}
+
 /// Type check and compile a set of files. Nothing is executed.
 pub fn load(files: BTreeMap<String, String>) -> Result<Arc<RuleSet>, Vec<Problem>> {
     let files = Arc::new(files);

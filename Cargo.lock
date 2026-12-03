@@ -380,6 +380,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bree-ffi"
+version = "0.1.0"
+dependencies = [
+ "bree-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bree-laravel"
 version = "0.1.0"
 dependencies = [

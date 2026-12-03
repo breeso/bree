@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -67,6 +68,18 @@ enum Source {
         root: &'static str,
         sources: &'static [(&'static str, &'static str)],
     },
+    Files {
+        root: String,
+        files: Arc<BTreeMap<String, String>>,
+    },
+}
+
+/// A rule the application was built against: its name and the fingerprint
+/// of its `Input` and `Output` types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Expected {
+    name: String,
+    fingerprint: String,
 }
 
 impl Source {
@@ -74,6 +87,7 @@ impl Source {
         match self {
             Source::Dir(p) => p.display().to_string().replace('\\', "/"),
             Source::Embedded { root, .. } => root.to_string(),
+            Source::Files { root, .. } => root.clone(),
         }
     }
 }
@@ -99,7 +113,7 @@ pub struct Builder {
     source: Option<Source>,
     limits: Limits,
     reload: Option<Duration>,
-    expected: Vec<RuleSpec>,
+    expected: Vec<Expected>,
     on_reload: Option<Hook>,
 }
 
@@ -123,6 +137,31 @@ impl Builder {
         self
     }
 
+    /// Load rules from sources held in memory, keyed by their path under
+    /// `root` (such as `shipment_eligibility.luau`). For embedders that
+    /// carry their rules in the binary some other way, such as Go's
+    /// `embed.FS`. `root` only labels problems.
+    pub fn files(mut self, root: impl Into<String>, files: BTreeMap<String, String>) -> Self {
+        self.source = Some(Source::Files {
+            root: root.into(),
+            files: Arc::new(files),
+        });
+        self
+    }
+
+    /// Refuse to load unless the rule `name` exists and its `Input` and
+    /// `Output` types have this fingerprint: the types the caller was built
+    /// against. [`Builder::bundle`] does this for every rule in the bundle.
+    pub fn expect(mut self, name: impl Into<String>, fingerprint: impl Into<String>) -> Self {
+        let name = name.into();
+        self.expected.retain(|e| e.name != name);
+        self.expected.push(Expected {
+            name,
+            fingerprint: fingerprint.into(),
+        });
+        self
+    }
+
     /// Use the rules compiled into the application by `bree::rules!`: their
     /// embedded sources (unless [`Builder::dir`] is also set) and their types.
     /// Rules whose `Input` or `Output` no longer match are refused, at load
@@ -134,7 +173,14 @@ impl Builder {
                 sources: bundle.sources,
             });
         }
-        self.expected = bundle.rules.to_vec();
+        self.expected = bundle
+            .rules
+            .iter()
+            .map(|r| Expected {
+                name: r.name.to_string(),
+                fingerprint: r.fingerprint.to_string(),
+            })
+            .collect();
         self
     }
 
@@ -217,7 +263,7 @@ struct Snapshot {
 struct Inner {
     source: Source,
     limits: Limits,
-    expected: Vec<RuleSpec>,
+    expected: Vec<Expected>,
     snapshot: RwLock<Arc<Snapshot>>,
     last_reload_error: Mutex<Option<String>>,
     /// The stamp of the last refused change, so the reload thread does not
@@ -350,7 +396,7 @@ fn find(snapshot: &Snapshot, name: &str) -> Result<Arc<RuleInfo>, EvalError> {
         .ok_or_else(|| EvalError::new(ErrorCode::RuleNotFound, format!("no rule named {name}")))
 }
 
-fn load(source: &Source, limits: Limits, expected: &[RuleSpec]) -> Result<Snapshot, LoadError> {
+fn load(source: &Source, limits: Limits, expected: &[Expected]) -> Result<Snapshot, LoadError> {
     let root = source.root();
     let (files, stamp) = match source {
         Source::Dir(dir) => {
@@ -365,12 +411,13 @@ fn load(source: &Source, limits: Limits, expected: &[RuleSpec]) -> Result<Snapsh
                 .collect(),
             0,
         ),
+        Source::Files { files, .. } => (crate::rules::select((**files).clone()), 0),
     };
     let report = check_files(files, limits);
     let rules = report.into_result(&root)?;
     let mut problems = Vec::new();
     for spec in expected {
-        match rules.rule(spec.name) {
+        match rules.rule(&spec.name) {
             None => problems.push(Problem::new(
                 format!("{root}/{}.luau", spec.name),
                 "is missing, but this application was built with it; restore it or rebuild the application",

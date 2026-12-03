@@ -135,6 +135,7 @@ pub(crate) fn type_check(files: &Arc<BTreeMap<String, String>>, rules: &[String]
     }
 
     let mut seen = BTreeSet::new();
+    let mut lines = BTreeSet::new();
     let mut problems = Vec::new();
     for name in &names {
         let module = BString::from(name.as_str());
@@ -155,6 +156,13 @@ pub(crate) fn type_check(files: &Arc<BTreeMap<String, String>>, rules: &[String]
             if !seen.insert((owner.clone(), line, message.clone())) {
                 continue;
             }
+            // A mistake such as a misspelled field makes the expression's
+            // type `unknown`, and the checker then reports that too. The
+            // first error on the line is the one to fix.
+            if message.contains("'unknown'") && !lines.insert((owner.clone(), line)) {
+                continue;
+            }
+            lines.insert((owner.clone(), line));
             match owner.split_once(SHAPE_PREFIX) {
                 Some((dir, file)) => {
                     let rule = format!("{dir}{file}");

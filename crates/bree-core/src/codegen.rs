@@ -462,6 +462,220 @@ fn emit(node: &Tree, indent: &str, out: &mut String, problems: &mut Vec<Problem>
     }
 }
 
+/// Words Go spells in capitals: `order_id` -> `OrderID`.
+const GO_INITIALISMS: &[&str] = &[
+    "api", "ascii", "cpu", "css", "dns", "eof", "guid", "html", "http", "https", "id", "ip",
+    "json", "lhs", "qps", "ram", "rhs", "rpc", "sku", "sla", "smtp", "sql", "ssh", "tcp", "tls",
+    "ttl", "udp", "ui", "uid", "uri", "url", "utf8", "uuid", "vat", "vm", "xml",
+];
+
+/// `order_id` -> `OrderID`, `service_limits` -> `ServiceLimits`.
+fn go_name(s: &str) -> String {
+    let mut out = String::new();
+    for part in s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+    {
+        let lower = part.to_ascii_lowercase();
+        if GO_INITIALISMS.contains(&lower.as_str()) {
+            out.push_str(&lower.to_ascii_uppercase());
+        } else {
+            out.push_str(&pascal(part));
+        }
+    }
+    if out.chars().next().is_none_or(|c| !c.is_ascii_alphabetic()) {
+        out.insert(0, 'V');
+    }
+    out
+}
+
+/// Hands out names unique within the generated package.
+#[derive(Default)]
+struct GoNames {
+    taken: BTreeSet<String>,
+}
+
+impl GoNames {
+    fn claim(&mut self, name: String) -> String {
+        let mut unique = name.clone();
+        let mut n = 2;
+        while !self.taken.insert(unique.clone()) {
+            unique = format!("{name}{n}");
+            n += 1;
+        }
+        unique
+    }
+}
+
+fn go_doc(out: &mut String, indent: &str, doc: &Option<String>) {
+    if let Some(doc) = doc {
+        for line in doc.lines() {
+            if line.is_empty() {
+                let _ = writeln!(out, "{indent}//");
+            } else {
+                let _ = writeln!(out, "{indent}// {line}");
+            }
+        }
+    }
+}
+
+fn go_type(ty: &Ty, names: &BTreeMap<String, String>) -> String {
+    match ty {
+        Ty::Boolean => "bool".into(),
+        Ty::Number => "float64".into(),
+        Ty::Integer => "int64".into(),
+        Ty::String => "string".into(),
+        Ty::Literals(_) | Ty::Object(_) => "any".into(),
+        Ty::Optional(inner) => match &**inner {
+            // Slices and maps already have a nil.
+            Ty::Array(_) | Ty::Map(_) => go_type(inner, names),
+            other => format!("*{}", go_type(other, names)),
+        },
+        Ty::Array(inner) => format!("[]{}", go_type(inner, names)),
+        Ty::Map(inner) => format!("map[string]{}", go_type(inner, names)),
+        Ty::Named(n) => names.get(n).cloned().unwrap_or_else(|| n.clone()),
+    }
+}
+
+/// Generate a Go file for every rule in a set, in package `package`: each
+/// rule's types (prefixed with the rule's name, so rules never collide), a
+/// `bree.Rule` value to evaluate it with, and `Rules`, the `bree.Bundle` of
+/// embedded sources and fingerprints. `root` is the rules directory relative
+/// to the generated file, for `//go:embed`.
+pub fn go(rules: &RuleSet, package: &str, root: &str) -> String {
+    let mut body = String::new();
+    let mut names = GoNames::default();
+    let mut needs_json = false;
+    let mut specs = Vec::new();
+
+    for rule in rules.rules.values() {
+        let prefix = go_name(&rule.name);
+        let defs = Defs::build(&rule.types);
+        let local: BTreeMap<String, String> = defs
+            .defs
+            .iter()
+            .map(|d| {
+                let name = match d {
+                    Def::Struct { name, .. } | Def::Enum { name, .. } => name,
+                };
+                (
+                    name.clone(),
+                    names.claim(format!("{prefix}{}", go_name(name))),
+                )
+            })
+            .collect();
+        let value = names.claim(prefix.clone());
+        let (input, output) = (&local["Input"], &local["Output"]);
+
+        let _ = writeln!(
+            body,
+            "// {value} evaluates rule {:?} ({root}/{}).",
+            rule.name, rule.path
+        );
+        go_doc(&mut body, "", &rule.doc.as_ref().map(|d| format!("\n{d}")));
+        let _ = writeln!(
+            body,
+            "var {value} = bree.Rule[{input}, {output}]{{Name: {:?}, Fingerprint: {:?}}}\n",
+            rule.name, rule.fingerprint
+        );
+        specs.push((rule.name.clone(), rule.fingerprint.clone()));
+
+        for def in &defs.defs {
+            match def {
+                Def::Struct { name, doc, fields } => {
+                    let go = &local[name];
+                    go_doc(&mut body, "", doc);
+                    let _ = writeln!(body, "type {go} struct {{");
+                    let mut used = BTreeSet::new();
+                    let mut never_nil = Vec::new();
+                    for f in fields {
+                        go_doc(&mut body, "\t", &f.doc);
+                        let mut field = go_name(&f.name);
+                        while !used.insert(field.clone()) {
+                            field.push('_');
+                        }
+                        let optional = matches!(f.ty, Ty::Optional(_));
+                        let tag = if optional {
+                            format!("{},omitempty", f.name)
+                        } else {
+                            f.name.clone()
+                        };
+                        let ty = go_type(&f.ty, &local);
+                        let _ = writeln!(body, "\t{field} {ty} `json:{:?}`", tag);
+                        if !optional && matches!(f.ty, Ty::Array(_) | Ty::Map(_)) {
+                            never_nil.push((field, ty));
+                        }
+                    }
+                    let _ = writeln!(body, "}}\n");
+                    if !never_nil.is_empty() {
+                        // A nil slice or map would encode as null, which the
+                        // rule's types reject; send it as empty instead.
+                        needs_json = true;
+                        let _ = writeln!(
+                            body,
+                            "// MarshalJSON encodes nil slices and maps as empty ones, as the rule expects."
+                        );
+                        let _ = writeln!(body, "func (v {go}) MarshalJSON() ([]byte, error) {{");
+                        let _ = writeln!(body, "\ttype plain {go}");
+                        for (field, ty) in &never_nil {
+                            let _ = writeln!(
+                                body,
+                                "\tif v.{field} == nil {{\n\t\tv.{field} = {ty}{{}}\n\t}}"
+                            );
+                        }
+                        let _ = writeln!(body, "\treturn json.Marshal(plain(v))\n}}\n");
+                    }
+                }
+                Def::Enum { name, doc, values } => {
+                    let go = &local[name];
+                    go_doc(&mut body, "", doc);
+                    let _ = writeln!(body, "type {go} string\n");
+                    let _ = writeln!(body, "const (");
+                    for v in values {
+                        let constant = names.claim(format!("{go}{}", go_name(v)));
+                        let _ = writeln!(body, "\t{constant} {go} = {v:?}");
+                    }
+                    let _ = writeln!(body, ")\n");
+                }
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "// Code generated by bree from {root}/. DO NOT EDIT.\n"
+    );
+    let _ = writeln!(out, "package {package}\n");
+    let _ = writeln!(out, "import (\n\t\"embed\"");
+    if needs_json {
+        let _ = writeln!(out, "\t\"encoding/json\"");
+    }
+    let _ = writeln!(out, "\n\t\"github.com/breeso/bree-go\"\n)\n");
+    let _ = writeln!(out, "//go:embed {root}\nvar files embed.FS\n");
+    let _ = writeln!(
+        out,
+        "// Rules holds the rule sources embedded in this binary and the types"
+    );
+    let _ = writeln!(
+        out,
+        "// this file was generated from. Pass it to bree.Open."
+    );
+    let _ = writeln!(
+        out,
+        "var Rules = bree.Bundle{{\n\tRoot:  {root:?},\n\tFiles: files,\n\tRules: []bree.RuleSpec{{"
+    );
+    for (name, fingerprint) in &specs {
+        let _ = writeln!(out, "\t\t{{Name: {name:?}, Fingerprint: {fingerprint:?}}},");
+    }
+    let _ = writeln!(out, "\t}},\n}}\n");
+    out.push_str(&body);
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +693,9 @@ mod tests {
         assert_eq!(singular("categories"), "Category");
         assert_eq!(singular("data"), "DataItem");
         assert_eq!(rust_ident("type"), "r#type");
+        assert_eq!(go_name("order_id"), "OrderID");
+        assert_eq!(go_name("billing/refunds"), "BillingRefunds");
+        assert_eq!(go_name("2-day"), "V2Day");
+        assert_eq!(go_name("api_url"), "APIURL");
     }
 }

@@ -27,6 +27,17 @@ pub use testing::{Failure, TestResult};
 /// The engine version, reported by the CLI and the HTTP server.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// `path` under the rules directory `root`, as problems name it: `rules/a.luau`,
+/// or `a.luau` when the root is `.` or empty.
+pub fn join(root: &str, path: &str) -> String {
+    let root = root.trim_end_matches('/');
+    if root.is_empty() || root == "." {
+        path.to_string()
+    } else {
+        format!("{root}/{path}")
+    }
+}
+
 /// A problem with a file in the rules directory: a type error, a rule whose
 /// types Bree cannot pass across, a failed test.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -70,6 +81,7 @@ impl LoadError {
     /// Problems with paths relative to the rules directory, shown under `root`.
     pub fn under(root: &str, problems: Vec<Problem>) -> LoadError {
         let root = root.trim_end_matches('/');
+        let root = if root == "." { "" } else { root };
         LoadError(
             problems
                 .into_iter()
@@ -82,7 +94,7 @@ impl LoadError {
                         p
                     } else {
                         Problem {
-                            file: format!("{root}/{}", p.file),
+                            file: join(root, &p.file),
                             ..p
                         }
                     }

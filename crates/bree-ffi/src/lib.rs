@@ -320,12 +320,12 @@ pub unsafe extern "C" fn bree_check(files: *const c_char) -> *mut c_char {
             .rules
             .iter()
             .flat_map(|r| r.rules.values())
-            .map(|r| json!({ "name": r.name, "file": format!("{root}/{}", r.path), "digest": r.digest, "fingerprint": r.fingerprint }))
+            .map(|r| json!({ "name": r.name, "file": bree_core::join(&root, &r.path), "digest": r.digest, "fingerprint": r.fingerprint }))
             .collect();
             let mut problems = LoadError::under(&root, report.problems.clone()).0;
             problems.extend(report.tests.iter().filter(|t| !t.passed()).map(|t| {
                 Problem::at(
-                    format!("{root}/{}", t.file),
+                    bree_core::join(&root, &t.file),
                     t.failure.as_ref().and_then(|f| f.line),
                     t.summary(),
                 )
@@ -333,7 +333,7 @@ pub unsafe extern "C" fn bree_check(files: *const c_char) -> *mut c_char {
             let tests: Vec<Value> = report
             .tests
             .iter()
-            .map(|t| json!({ "file": format!("{root}/{}", t.file), "name": t.name, "passed": t.passed(), "failure": t.failure }))
+            .map(|t| json!({ "file": bree_core::join(&root, &t.file), "name": t.name, "passed": t.passed(), "failure": t.failure }))
             .collect();
             string_out(
                 &json!({ "ok": report.ok(), "rules": rules, "problems": problems, "tests": tests }),

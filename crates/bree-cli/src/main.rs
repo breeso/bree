@@ -179,8 +179,8 @@ fn print_report(report: &CheckReport, root: &Path) {
             Some(f) => {
                 entry.1 += 1;
                 let at = match f.line {
-                    Some(line) => format!("{root}/{}:{line}", t.file),
-                    None => format!("{root}/{}", t.file),
+                    Some(line) => format!("{}:{line}", bree::join(&root, &t.file)),
+                    None => bree::join(&root, &t.file),
                 };
                 println!("{at}: {}", t.summary());
             }
@@ -236,7 +236,7 @@ fn print_json(report: &CheckReport, root: &Path) {
         .rules
         .iter()
         .flat_map(|r| r.rules.values())
-        .map(|r| serde_json::json!({ "name": r.name, "file": format!("{root}/{}", r.path), "digest": r.digest, "fingerprint": r.fingerprint }))
+        .map(|r| serde_json::json!({ "name": r.name, "file": bree::join(&root, &r.path), "digest": r.digest, "fingerprint": r.fingerprint }))
         .collect();
     let problems = bree::LoadError::under(&root, report.problems.clone()).0;
     let tests: Vec<serde_json::Value> = report
@@ -244,7 +244,7 @@ fn print_json(report: &CheckReport, root: &Path) {
         .iter()
         .map(|t| {
             serde_json::json!({
-                "file": format!("{root}/{}", t.file),
+                "file": bree::join(&root, &t.file),
                 "name": t.name,
                 "passed": t.passed(),
                 "failure": t.failure,

@@ -419,11 +419,11 @@ fn load(source: &Source, limits: Limits, expected: &[Expected]) -> Result<Snapsh
     for spec in expected {
         match rules.rule(&spec.name) {
             None => problems.push(Problem::new(
-                format!("{root}/{}.luau", spec.name),
+                crate::join(&root, &format!("{}.luau", spec.name)),
                 "is missing, but this application was built with it; restore it or rebuild the application",
             )),
             Some(r) if r.fingerprint != spec.fingerprint => problems.push(Problem::new(
-                format!("{root}/{}", r.path),
+                crate::join(&root, &r.path),
                 format!(
                     "changed its Input or Output types since this application was built (fingerprint {} became {}); rebuild the application to use them",
                     spec.fingerprint, r.fingerprint

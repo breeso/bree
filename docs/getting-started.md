@@ -7,7 +7,7 @@ Requires Rust 1.99 or newer and a C++ compiler. Bree builds the Luau VM and the 
 ## Install the bree command
 
 ```bash
-cargo install --git https://github.com/breeso/bree bree-cli
+cargo install bree-cli
 ```
 
 ## Start a rules directory
@@ -106,7 +106,7 @@ Add Bree to your crate's `Cargo.toml`:
 
 ```toml
 [dependencies]
-bree = { git = "https://github.com/breeso/bree" }
+bree-rules = "0.1"
 ```
 
 Add a `build.rs` next to `Cargo.toml`, so the crate also rebuilds when you add a rule file (edits to existing files already rebuild it):

@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/bree-macros"
+readme = "README.md"
+keywords.workspace = true
+categories = ["development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true

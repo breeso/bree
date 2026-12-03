@@ -2,8 +2,10 @@
 
 ```toml
 [dependencies]
-bree = { git = "https://github.com/breeso/bree" }
+bree-rules = "0.1"
 ```
+
+The package is `bree-rules`, because the name `bree` on crates.io belongs to an unrelated crate. Its library is `bree`, so code writes `bree::rules!` and `bree::Engine`. Do not rename the dependency: the code the macro generates refers to `::bree`.
 
 Requires Rust 1.99 or newer and a C++ compiler. For a Laravel Rust application, see [Laravel Rust](laravel-rust.md), which builds on everything here.
 

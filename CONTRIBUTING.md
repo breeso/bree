@@ -62,3 +62,11 @@ The docs in `docs/` quote real commands and real output. When a change alters wh
 ## Performance
 
 `cargo run --release -p bree --example latency` prints the time per evaluation, with and without background reloads. Run it before and after a change to the runtime, and update [The runtime](docs/runtime.md#cost) if the numbers move.
+
+## Releasing
+
+1. Update the version in `Cargo.toml` (`[workspace.package]` and `[workspace.dependencies]`) and add the release to `CHANGELOG.md`.
+2. Commit, then tag and push: `git tag v0.1.1 && git push origin v0.1.1`.
+3. `.github/workflows/release.yml` tests the workspace and publishes every crate to crates.io, in dependency order, through trusted publishing.
+
+The facade crate is published as `bree-rules` because the name `bree` on crates.io belongs to an unrelated crate; its library name is still `bree`. `bree-ffi` and the examples are not published.

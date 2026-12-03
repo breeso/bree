@@ -26,9 +26,10 @@ rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/breeso/bree"
 homepage = "https://bree.so"
+keywords = ["rules-engine", "business-rules", "luau", "lua", "validation"]
 
 [workspace.dependencies]
-bree = { path = "crates/bree", version = "0.1.0" }
+bree = { package = "bree-rules", path = "crates/bree", version = "0.1.0" }
 bree-core = { path = "crates/bree-core", version = "0.1.0" }
 bree-macros = { path = "crates/bree-macros", version = "0.1.0" }
 bree-server = { path = "crates/bree-server", version = "0.1.0" }

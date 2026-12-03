@@ -1,5 +1,8 @@
 [package]
-name = "bree"
+# The crate name `bree` on crates.io belongs to an unrelated project, so the
+# package is bree-rules. Its library is still `bree`: code writes
+# `bree::rules!`, and the code that macro generates refers to `::bree`.
+name = "bree-rules"
 description = "Business rules in Luau: type checked and tested when your Rust application compiles, evaluated in a sandbox."
 version.workspace = true
 edition.workspace = true
@@ -7,6 +10,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/bree-rules"
+readme = "README.md"
+keywords.workspace = true
+categories = ["development-tools", "config"]
+
+[lib]
+name = "bree"
 
 [dependencies]
 bree-core.workspace = true

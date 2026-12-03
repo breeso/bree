@@ -1,7 +1,7 @@
 # The bree command
 
 ```bash
-cargo install --git https://github.com/breeso/bree bree-cli
+cargo install bree-cli
 ```
 
 Every command takes `--rules <dir>` (or `BREE_RULES`), the rules directory, which defaults to `rules`.

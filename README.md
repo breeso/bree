@@ -60,7 +60,7 @@ If the rule has a typo, returns the wrong shape, or fails a test, `cargo build` 
 Requires Rust 1.99+ and a C++ compiler. The first install builds Luau from source and takes a few minutes.
 
 ```bash
-cargo install --git https://github.com/breeso/bree bree-cli
+cargo install bree-cli
 bree init     # writes an example rule, its tests, and editor types to rules/
 bree check    # type checks the rules and runs the tests
 echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
@@ -89,7 +89,7 @@ FAIL free_shipping  1 of 3 tests failed
 
 | Your application | Start here |
 | --- | --- |
-| Rust | [Getting started](docs/getting-started.md#call-it-from-rust), then [Rust](docs/rust.md) |
+| Rust | `cargo add bree-rules`, then [Getting started](docs/getting-started.md#call-it-from-rust) and [Rust](docs/rust.md) |
 | Laravel Rust | [Laravel Rust](docs/laravel-rust.md): a service provider and an example app |
 | Go | [bree-go](https://github.com/breeso/bree-go): `go generate` checks the rules and writes Go types |
 | Laravel Go | [Laravel Go](https://github.com/breeso/bree-go/blob/main/docs/laravel-go.md): a package and an example app |
@@ -121,7 +121,7 @@ The same pages are at [bree.so/docs](https://bree.so/docs/).
 
 ## Status
 
-Bree is at 0.1. It is not on crates.io yet, so depend on it from Git. Go support runs on Linux (amd64 and arm64) and builds the engine library from source. Expect breaking changes before 1.0; they will be listed in the release notes.
+Bree is at 0.1, on crates.io as [`bree-rules`](https://crates.io/crates/bree-rules) (the name `bree` belongs to an unrelated crate; the library is still `bree`) and [`bree-cli`](https://crates.io/crates/bree-cli). Go support runs on Linux (amd64 and arm64) and builds the engine library from source. Expect breaking changes before 1.0; they will be listed in the release notes.
 
 ## Contributing
 

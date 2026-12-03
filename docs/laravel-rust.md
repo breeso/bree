@@ -67,8 +67,8 @@ The example's tests send requests through the application: `cargo test -p bree-e
 
 ```toml
 [dependencies]
-bree = { git = "https://github.com/breeso/bree" }
-bree-laravel = { git = "https://github.com/breeso/bree" }
+bree-rules = "0.1"
+bree-laravel = "0.1"
 ```
 
 ### 2. Compile the rules in

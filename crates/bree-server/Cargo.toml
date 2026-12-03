@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/bree-server"
+readme = "README.md"
+keywords.workspace = true
+categories = ["web-programming::http-server"]
 
 [dependencies]
 bree.workspace = true

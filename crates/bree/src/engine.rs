@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -73,7 +73,7 @@ pub struct PolicySummary {
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineOptions {
-    /// Look for changes on disk at most this often, on evaluation, and load
+    /// Look for changes on disk this often, on a background thread, and load
     /// them if they are valid. `None` loads once.
     pub reload_interval: Option<Duration>,
 }
@@ -83,14 +83,20 @@ struct Snapshot {
     fingerprint: u64,
 }
 
-/// Evaluates policies from a policy directory. The CLI, the HTTP server and
-/// the Laravel Rust integration all evaluate through this type.
-pub struct Engine {
+struct Inner {
     root: PathBuf,
     snapshot: RwLock<Arc<Snapshot>>,
-    options: EngineOptions,
-    last_check: Mutex<Instant>,
     last_reload_error: Mutex<Option<String>>,
+}
+
+/// Evaluates policies from a policy directory. The CLI, the HTTP server and
+/// the Laravel Rust integration all evaluate through this type.
+///
+/// With a reload interval, a background thread watches the directory, so an
+/// evaluation never waits on a disk scan. The thread stops when the engine is
+/// dropped.
+pub struct Engine {
+    inner: Arc<Inner>,
 }
 
 impl Engine {
@@ -105,69 +111,48 @@ impl Engine {
         let root = root.as_ref().to_path_buf();
         let fingerprint = fingerprint(&root);
         let policies = policy::load_all(&root).map_err(LoadError)?;
-        Ok(Engine {
+        let inner = Arc::new(Inner {
             root,
             snapshot: RwLock::new(Arc::new(Snapshot { policies, fingerprint })),
-            options,
-            last_check: Mutex::new(Instant::now()),
             last_reload_error: Mutex::new(None),
-        })
+        });
+        if let Some(interval) = options.reload_interval {
+            watch(Arc::downgrade(&inner), interval.max(Duration::from_millis(10))).map_err(|e| {
+                LoadError(vec![crate::Problem {
+                    path: inner.root.clone(),
+                    line: None,
+                    message: format!("could not start the policy reload thread: {e}"),
+                }])
+            })?;
+        }
+        Ok(Engine { inner })
     }
 
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.inner.root
     }
 
     /// Reload from disk if anything changed. Returns whether a new set of
     /// policies was loaded. If the new files do not load, the engine keeps
     /// serving the policies it already has and returns the problems.
     pub fn reload(&self) -> Result<bool, LoadError> {
-        let current = fingerprint(&self.root);
-        if current == self.current().fingerprint {
-            return Ok(false);
-        }
-        match policy::load_all(&self.root) {
-            Ok(policies) => {
-                *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Snapshot { policies, fingerprint: current });
-                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Ok(true)
-            }
-            Err(problems) => {
-                let error = LoadError(problems);
-                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
-                Err(error)
-            }
-        }
+        self.inner.reload()
     }
 
     /// Why the most recent reload was rejected, if it was.
     pub fn last_reload_error(&self) -> Option<String> {
-        self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.inner.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn current(&self) -> Arc<Snapshot> {
-        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn maybe_reload(&self) {
-        let Some(interval) = self.options.reload_interval else { return };
-        {
-            let mut last = self.last_check.lock().unwrap_or_else(|e| e.into_inner());
-            if last.elapsed() < interval {
-                return;
-            }
-            *last = Instant::now();
-        }
-        let _ = self.reload();
+        self.inner.current()
     }
 
     pub fn policies(&self) -> Vec<PolicySummary> {
-        self.maybe_reload();
         self.current().policies.values().map(|p| summarize(p)).collect()
     }
 
     pub fn policy(&self, name: &str) -> Option<PolicySummary> {
-        self.maybe_reload();
         self.current().policies.get(name).map(|p| summarize(p))
     }
 
@@ -177,7 +162,6 @@ impl Engine {
     }
 
     pub fn evaluate_request(&self, request: &Request) -> Result<Evaluation, EvalError> {
-        self.maybe_reload();
         let snapshot = self.current();
         let Some(policy) = snapshot.policies.get(&request.policy) else {
             return Err(EvalError::new(ErrorCode::PolicyNotFound, format!("no policy named `{}` is loaded", request.policy)));
@@ -241,6 +225,43 @@ impl Engine {
             revision_digest: evaluation.revision_digest,
         })
     }
+}
+
+impl Inner {
+    fn current(&self) -> Arc<Snapshot> {
+        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn reload(&self) -> Result<bool, LoadError> {
+        let current = fingerprint(&self.root);
+        if current == self.current().fingerprint {
+            return Ok(false);
+        }
+        match policy::load_all(&self.root) {
+            Ok(policies) => {
+                *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Snapshot { policies, fingerprint: current });
+                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(true)
+            }
+            Err(problems) => {
+                let error = LoadError(problems);
+                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Check for changes every `interval` until the engine is dropped.
+fn watch(inner: Weak<Inner>, interval: Duration) -> std::io::Result<()> {
+    std::thread::Builder::new().name("bree-reload".into()).spawn(move || {
+        loop {
+            std::thread::sleep(interval);
+            let Some(inner) = inner.upgrade() else { break };
+            let _ = inner.reload();
+        }
+    })?;
+    Ok(())
 }
 
 fn summarize(p: &Policy) -> PolicySummary {

@@ -4,7 +4,7 @@
 //! Write a rule in `rules/free_shipping.luau`:
 //!
 //! ```lua
-//! export type Input = { order_total_cents: integer, country: "CA" | "US" }
+//! export type Input = { order_total_cents: int, country: "CA" | "US" }
 //! export type Output = { free: boolean }
 //!
 //! local THRESHOLD_CENTS = { CA = 7500, US = 5000 }

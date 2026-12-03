@@ -1,7 +1,7 @@
 --!strict
-export type Line = { sku: string, cents: integer }
+export type Line = { sku: string, cents: int }
 export type Input = { lines: { Line }, reason: "damaged" | "changed_mind", totals: { [string]: number } }
-export type Output = { refund_cents: integer, restock: { { sku: string } } }
+export type Output = { refund_cents: int, restock: { { sku: string } } }
 
 return function(input: Input): Output
 	local total = 0

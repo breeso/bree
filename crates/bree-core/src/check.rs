@@ -1,7 +1,7 @@
 //! Type checking, in-process, with the Luau type checker from `luau-analysis`.
 //!
 //! Every file is checked in strict mode, whether or not it says `--!strict`.
-//! Rules and modules see Bree's globals (`integer`, `invalid`); test files
+//! Rules and modules see Bree's globals (`int`, `invalid`); test files
 //! also see `test` and `expect`. Each rule is also checked to return a
 //! function from its `Input` to its `Output`.
 
@@ -153,6 +153,11 @@ pub(crate) fn type_check(files: &Arc<BTreeMap<String, String>>, rules: &[String]
                 .semantic_model(&error.module_name)
                 .map(|m| String::from_utf8_lossy(m.error_message(error).as_ref()).to_string())
                 .unwrap_or_else(|| "type error".into());
+            let message = if message == "Unknown type 'integer'" {
+                format!("{message}; Bree's whole-number type is int")
+            } else {
+                message
+            };
             if !seen.insert((owner.clone(), line, message.clone())) {
                 continue;
             }

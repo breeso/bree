@@ -8,7 +8,7 @@ use serde_json::json;
 const FREE_SHIPPING: &str = r#"--!strict
 -- Whether an order ships free.
 export type Country = "CA" | "US"
-export type Input = { order_total_cents: integer, country: Country }
+export type Input = { order_total_cents: int, country: Country }
 export type Output = { free: boolean }
 
 local THRESHOLD_CENTS = { CA = 7500, US = 5000 }
@@ -164,7 +164,7 @@ fn a_failing_test_names_its_line_and_both_values() {
 #[test]
 fn a_rule_that_returns_the_wrong_thing_is_caught() {
     let not_a_function =
-        "export type Input = { a: integer }\nexport type Output = { b: integer }\nreturn 5\n";
+        "export type Input = { a: int }\nexport type Output = { b: int }\nreturn 5\n";
     let dir = rules(&[("r.luau", not_a_function)]);
     let found = problems(dir.path());
     assert_eq!(found.len(), 1, "{found:?}");
@@ -173,15 +173,14 @@ fn a_rule_that_returns_the_wrong_thing_is_caught() {
         "{found:?}"
     );
 
-    let half =
-        "export type Input = { a: integer }\nreturn function(input: Input) return input end\n";
+    let half = "export type Input = { a: int }\nreturn function(input: Input) return input end\n";
     let dir = rules(&[("half.luau", half)]);
     assert_eq!(
         problems(dir.path()),
         ["half.luau: exports Input but not Output; a rule exports both, a module neither"]
     );
 
-    let untyped = "export type Input = { a: integer, f: (number) -> number }\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n";
+    let untyped = "export type Input = { a: int, f: (number) -> number }\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n";
     let dir = rules(&[("untyped.luau", untyped)]);
     let found = problems(dir.path());
     assert!(
@@ -259,10 +258,10 @@ end)
 
 #[test]
 fn modules_and_folders() {
-    let money = "--!strict\nexport type Cents = integer\nexport type Currency = \"CAD\" | \"USD\"\nexport type Money = { cents: Cents, currency: Currency }\nlocal M = {}\nfunction M.dollars(m: Money): number return m.cents / 100 end\nreturn M\n";
+    let money = "--!strict\nexport type Cents = int\nexport type Currency = \"CAD\" | \"USD\"\nexport type Money = { cents: Cents, currency: Currency }\nlocal M = {}\nfunction M.dollars(m: Money): number return m.cents / 100 end\nreturn M\n";
     let refund = r#"--!strict
 local Money = require("../shared/money")
-export type Input = { paid: Money.Money, days_since_purchase: integer }
+export type Input = { paid: Money.Money, days_since_purchase: int }
 export type Output = { refund: Money.Money }
 return function(input: Input): Output
 	if input.days_since_purchase > 30 then
@@ -421,5 +420,18 @@ fn the_reload_hook_reports_what_changed_and_what_was_refused() {
     assert_eq!(
         *seen.lock().unwrap(),
         ["loaded [\"free_shipping\"] removed []", "refused 1"]
+    );
+}
+
+#[test]
+fn integer_is_spelled_int() {
+    let rule = FREE_SHIPPING.replace("order_total_cents: int,", "order_total_cents: integer,");
+    let dir = rules(&[("free_shipping.luau", &rule)]);
+    let found = problems(dir.path());
+    assert!(
+        found
+            .iter()
+            .any(|p| p.ends_with("Unknown type 'integer'; Bree's whole-number type is int")),
+        "{found:?}"
     );
 }

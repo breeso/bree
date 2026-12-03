@@ -3,7 +3,7 @@
 
 export type Input = {
 	-- The order total before tax, in cents.
-	order_total_cents: integer,
+	order_total_cents: int,
 	country: "CA" | "US",
 	coupon: string?,
 }

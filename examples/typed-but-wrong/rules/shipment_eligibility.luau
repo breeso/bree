@@ -10,7 +10,7 @@ export type Service = "standard" | "express" | "overnight"
 export type ServiceLimit = {
 	service: Service,
 	-- The heaviest parcel this service accepts, in grams.
-	max_weight_grams: integer,
+	max_weight_grams: int,
 	-- Postal prefixes this service picks up from.
 	origin_prefixes: { string },
 	-- Postal prefixes this service delivers to.
@@ -23,7 +23,7 @@ export type Input = {
 	-- The first characters of the destination postal code, upper case, such as H2X.
 	destination_postal_prefix: string,
 	-- Parcel weight in grams.
-	weight_grams: integer,
+	weight_grams: int,
 	service: Service,
 	-- What the carrier offers right now, one entry per service.
 	service_limits: { ServiceLimit },

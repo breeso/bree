@@ -11,7 +11,7 @@
 //! | --- | --- | --- |
 //! | `boolean` | `true` / `false` | `bool` |
 //! | `number` | any number | `f64` |
-//! | `integer` (a Bree alias of `number`) | a whole number, at most 2^53 | `i64` |
+//! | `int` (a Bree alias of `number`) | a whole number, at most 2^53 | `i64` |
 //! | `string` | string | `String` |
 //! | `"a" \| "b"` | one of those strings | an enum |
 //! | `T?` on a field | the field may be missing or `null` | `Option<T>` |
@@ -115,7 +115,7 @@ impl RuleTypes {
         match ty {
             Ty::Boolean => out.push_str("boolean"),
             Ty::Number => out.push_str("number"),
-            Ty::Integer => out.push_str("integer"),
+            Ty::Integer => out.push_str("int"),
             Ty::String => out.push_str("string"),
             Ty::Literals(values) => {
                 let mut values: Vec<&String> = values.iter().collect();
@@ -398,12 +398,12 @@ struct Resolver<'a> {
     problems: Vec<Problem>,
 }
 
-const SUPPORTED: &str = "Bree passes boolean, number, integer, string, string literals (\"a\" | \"b\"), \
+const SUPPORTED: &str = "Bree passes boolean, number, int, string, string literals (\"a\" | \"b\"), \
 optional fields (T?), arrays ({ T }), string-keyed maps ({ [string]: T }) and tables with named fields";
 
 impl Resolver<'_> {
     /// Resolve a type alias by name. Tables and string literal unions keep
-    /// their name; anything else (`type Cents = integer`) is used inline.
+    /// their name; anything else (`type Cents = int`) is used inline.
     fn alias(&mut self, path: &str, name: &str, line: Option<u32>) -> Result<Ty, ()> {
         if let Some(origin) = self.origin.get(name) {
             if origin == path {
@@ -472,7 +472,7 @@ impl Resolver<'_> {
                     _ if local => self.alias(path, name, Some(line)),
                     "boolean" => Ok(Ty::Boolean),
                     "number" => Ok(Ty::Number),
-                    "integer" => Ok(Ty::Integer),
+                    "int" => Ok(Ty::Integer),
                     "string" => Ok(Ty::String),
                     "any" | "unknown" => self.fail(
                         path,
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn reads_fields_literals_arrays_and_optionals() {
         let t = types(
-            "--!strict\n-- A service level.\nexport type Service = \"standard\" | \"express\"\nexport type Input = {\n\t-- Grams.\n\tweight: integer,\n\tservice: Service,\n\tnotes: string?,\n\ttags: { string },\n\tprices: { [string]: number },\n}\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n",
+            "--!strict\n-- A service level.\nexport type Service = \"standard\" | \"express\"\nexport type Input = {\n\t-- Grams.\n\tweight: int,\n\tservice: Service,\n\tnotes: string?,\n\ttags: { string },\n\tprices: { [string]: number },\n}\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n",
         )
         .unwrap();
         assert_eq!(t.order, ["Input", "Service", "Output"]);
@@ -630,7 +630,7 @@ mod tests {
 
     #[test]
     fn scalar_aliases_are_inlined() {
-        let t = types("export type Cents = integer\nexport type Input = { total: Cents }\nexport type Output = { free: boolean }\n").unwrap();
+        let t = types("export type Cents = int\nexport type Input = { total: Cents }\nexport type Output = { free: boolean }\n").unwrap();
         assert!(!t.named.contains_key("Cents"));
         let Ty::Object(fields) = t.input() else {
             panic!()
@@ -661,8 +661,8 @@ mod tests {
 
     #[test]
     fn fingerprint_ignores_names_comments_and_order() {
-        let a = types("export type Input = { a: integer, b: \"x\" | \"y\" }\nexport type Output = { ok: boolean }\n").unwrap();
-        let b = types("type Choice = \"y\" | \"x\"\n-- doc\nexport type Input = { b: Choice, a: integer }\nexport type Output = { ok: boolean }\n").unwrap();
+        let a = types("export type Input = { a: int, b: \"x\" | \"y\" }\nexport type Output = { ok: boolean }\n").unwrap();
+        let b = types("type Choice = \"y\" | \"x\"\n-- doc\nexport type Input = { b: Choice, a: int }\nexport type Output = { ok: boolean }\n").unwrap();
         let c = types("export type Input = { a: number, b: \"x\" | \"y\" }\nexport type Output = { ok: boolean }\n").unwrap();
         assert_eq!(a.fingerprint(), b.fingerprint());
         assert_ne!(a.fingerprint(), c.fingerprint());

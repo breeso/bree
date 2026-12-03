@@ -1,200 +1,191 @@
 # Getting started
 
-This guide installs the `bree` command from source, checks the policies in this repository, and walks through writing a new policy from an empty directory.
+This guide writes a rule, tests it, runs it from the command line, and calls it from a Rust program. For Go, follow [Getting started with Go](https://github.com/breeso/bree-go/blob/main/docs/getting-started.md) once you have a rule.
 
-Bree is not published to crates.io yet, so everything here builds from a checkout.
+Requires Rust 1.99 or newer and a C++ compiler. Bree builds the Luau VM and the Luau type checker from source, so there is nothing else to install.
 
-## Requirements
-
-- Rust 1.99 or later.
-- A C++ compiler. Bree embeds the Luau VM, which Cargo compiles from source: the Visual Studio Build Tools on Windows, or GCC or Clang on Linux and macOS.
-- `bash`, `curl` and `unzip` for the Luau checker install script. On Windows, use Git Bash.
-
-## Install
+## Install the bree command
 
 ```bash
-git clone https://github.com/breeso/bree
-cd bree
-cargo install --path crates/bree-cli
+cargo install --git https://github.com/breeso/bree bree-cli
 ```
 
-This puts `bree` in `~/.cargo/bin`. Check it with `bree --version`.
+## Start a rules directory
 
-`bree check` type checks policies with `luau-analyze`, the official Luau checker. Bree is pinned to Luau 0.748, and the install script downloads that release, verifies its checksum, and prints the path to the checker:
-
-```bash
-export BREE_LUAU_ANALYZE="$(bash scripts/install-luau.sh)"
-```
-
-The checker lands in `.tools/luau-0.748/`, which Git ignores. You can also pass `--luau-analyze <path>` to `bree check`, or put `luau-analyze` on your `PATH`.
-
-## Check the example policies
-
-From the repository root:
+In your project:
 
 ```console
-$ bree check
-checked 2 policies, 3 revisions: 16 fixtures passed, 0 failed; types: luau-analyze (.tools/luau-0.748/luau-analyze)
-ok
+$ bree init
+wrote   rules/bree.d.luau
+wrote   rules/free_shipping.luau
+wrote   rules/free_shipping.test.luau
+
+Next: bree check
 ```
 
-`bree check` exits with status 1 on any error, so you can run it in CI as it is. [What each check guarantees](guarantees.md) explains the stages.
-
-## Evaluate a decision
-
-`bree run` evaluates a policy once. It reads the input from a file with `--input <file>`, or from standard input:
-
-```console
-$ echo '{"origin_postal_prefix":"M5V","destination_postal_prefix":"H2X","weight_grams":2500,"service":"standard","service_limits":[{"service":"standard","max_weight_grams":30000,"origin_prefixes":["M","K"],"destination_prefixes":["H","M","K"]}]}' | bree run shipment_eligibility
-{
-  "policy": "shipment_eligibility",
-  "contract_version": 1,
-  "revision": "r1",
-  "revision_digest": "sha256:f68b32a9ef47dc9410297280db90ab5ffe7543f61038d62891442716fb671e71",
-  "output": {
-    "eligible": true,
-    "reason": "eligible"
-  }
-}
-```
-
-Every decision names the revision that made it and a digest of that revision's code and contract. `bree run` exits with 0 when the policy made a decision and 2 when evaluation failed, with the error as JSON on standard output.
-
-## Write a policy
-
-This section builds a `free_shipping` policy in a new directory. The finished policy is in [`examples/getting-started`](../examples/getting-started/policies/free_shipping). Run it anywhere; `bree` looks for a `policies/` directory in the current directory, or wherever `--policies` or `BREE_POLICIES` points.
-
-### 1. Describe the policy
-
-```bash
-mkdir -p policies/free_shipping/contracts/v1 policies/free_shipping/revisions/r1/fixtures
-```
-
-`policies/free_shipping/policy.json` names the revision that is live:
-
-```json
-{ "active_revision": "r1" }
-```
-
-### 2. Write the contract
-
-A contract is a pair of JSON Schemas: what the policy receives and what it must return. Bree accepts a [subset of JSON Schema](contracts.md) and rejects anything outside it.
-
-`policies/free_shipping/contracts/v1/input.schema.json`:
-
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["order_total_cents", "country"],
-  "properties": {
-    "order_total_cents": { "type": "integer", "minimum": 0 },
-    "country": { "title": "Country", "type": "string", "enum": ["CA", "US"] }
-  }
-}
-```
-
-`policies/free_shipping/contracts/v1/output.schema.json`:
-
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["free"],
-  "properties": {
-    "free": { "type": "boolean" }
-  }
-}
-```
-
-### 3. Generate the Luau types
-
-```console
-$ bree gen
-wrote policies/free_shipping/contracts/v1/types.luau
-```
-
-The generated module holds one Luau type per object and enum in the contract:
+`bree.d.luau` declares what Bree adds to Luau, for your editor; see [Editor setup](editors.md). The other two files are an example rule and its tests. `rules/free_shipping.luau`:
 
 ```lua
+--!strict
+-- Whether an order ships free.
+
 export type Country = "CA" | "US"
 
 export type Input = {
-	order_total_cents: number,
+	-- The order total before tax, in cents.
+	order_total_cents: int,
 	country: Country,
 }
 
 export type Output = {
 	free: boolean,
 }
-```
-
-Commit it. `bree check` fails if it falls out of date with the schemas.
-
-### 4. Write the revision
-
-`policies/free_shipping/revisions/r1/revision.json` says which contract version the revision implements:
-
-```json
-{ "contract": 1 }
-```
-
-`policies/free_shipping/revisions/r1/policy.luau` returns the function Bree calls:
-
-```lua
---!strict
-local Contract = require("../../contracts/v1/types")
 
 local THRESHOLD_CENTS = { CA = 7500, US = 5000 }
 
-return function(input: Contract.Input): Contract.Output
+return function(input: Input): Output
+	if input.order_total_cents < 0 then
+		invalid("order_total_cents", "must not be negative")
+	end
 	return { free = input.order_total_cents >= THRESHOLD_CENTS[input.country] }
 end
 ```
 
-### 5. Add fixtures
+A rule is a file that exports an `Input` type and an `Output` type and returns a function from one to the other. Its name is its path without `.luau`: `free_shipping`. `int` is Bree's whole-number type, and `invalid` rejects the input with a message for one field. The comments are kept: they become doc comments on the generated Rust and Go types. [Rules and types](rules.md) covers the rest.
 
-A fixture is an input and the decision you expect. `fixtures/us_over_threshold.json`:
+`rules/free_shipping.test.luau`:
 
-```json
-{
-  "input": { "order_total_cents": 5000, "country": "US" },
-  "expect": { "output": { "free": true } }
-}
+```lua
+--!strict
+local free_shipping = require("./free_shipping")
+
+test("US orders ship free from $50", function()
+	expect(free_shipping({ order_total_cents = 5000, country = "US" })).toEqual({ free = true })
+end)
+
+test("Canadian orders under $75 pay for shipping", function()
+	expect(free_shipping({ order_total_cents = 7499, country = "CA" }).free).toBe(false)
+end)
+
+test("a negative total is rejected", function()
+	expect(function()
+		free_shipping({ order_total_cents = -1, country = "US" })
+	end).toBeInvalid("order_total_cents")
+end)
 ```
 
-`fixtures/ca_under_threshold.json`:
-
-```json
-{
-  "input": { "order_total_cents": 5000, "country": "CA" },
-  "expect": { "output": { "free": false } }
-}
-```
-
-### 6. Check and run it
+## Check it
 
 ```console
 $ bree check
-checked 1 policy, 1 revision: 2 fixtures passed, 0 failed; types: luau-analyze (...)
-ok
+ok   free_shipping  3 tests passed
 
+1 rule, 3 tests passed
+```
+
+`bree check` type checks every rule, module and test in strict mode, then runs the tests. It exits 1 if anything fails.
+
+## Run it
+
+```console
 $ echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
 {
-  "policy": "free_shipping",
-  "contract_version": 1,
-  "revision": "r1",
-  "revision_digest": "sha256:fa3faf17c84057b67889b6f1e5a77bfd857cab77067c8ce7fd1dcf7d18b23a88",
+  "rule": "free_shipping",
+  "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
   "output": {
     "free": true
   }
 }
 ```
 
-## Next
+The digest identifies the exact source that decided: the rule and every module it requires. Log it with a decision and you can always find the code that made it.
 
-- [Laravel Rust](laravel-rust.md): evaluate policies inside a Laravel Rust application.
-- [Revisions](revisions.md): ship a change without rebuilding the applications that use it.
-- [Policies](policies.md): the directory layout, modules and fixtures in full.
+## Call it from Rust
+
+Add Bree to your crate's `Cargo.toml`:
+
+```toml
+[dependencies]
+bree = { git = "https://github.com/breeso/bree" }
+```
+
+Add a `build.rs` next to `Cargo.toml`, so the crate also rebuilds when you add a rule file (edits to existing files already rebuild it):
+
+```rust
+fn main() {
+    println!("cargo::rerun-if-changed=rules");
+}
+```
+
+And in `src/main.rs`:
+
+```rust
+mod rules {
+    bree::rules!("rules");
+}
+
+use rules::free_shipping::{self, Country, Input};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = bree::Engine::embedded(&rules::RULES)?;
+
+    let decision = free_shipping::decide(&engine, &Input {
+        order_total_cents: 8_000,
+        country: Country::Ca,
+    })?;
+
+    println!("free shipping: {}", decision.output.free);
+    Ok(())
+}
+```
+
+```console
+$ cargo run
+free shipping: true
+```
+
+`bree::rules!("rules")` read `rules/` while the crate compiled: it type checked the rule, ran its three tests, generated `Input`, `Output` and `Country` from the Luau types, and embedded the source in the binary as `rules::RULES`. [Rust](rust.md) lists everything it generates.
+
+## Break it
+
+This is what Bree is for. Each of these mistakes fails the build.
+
+Misspell a field in the rule (`input.order_totl_cents`), and `cargo build` stops at the macro:
+
+```text
+error: rules/free_shipping.luau:22: Key 'order_totl_cents' not found in table 'Input'
+ --> src\main.rs:2:5
+  |
+2 |     bree::rules!("rules");
+  |     ^^^^^^^^^^^^^^^^^^^^^
+```
+
+Change `>=` to `>` in the rule. The types are still fine, but a test now fails, and so does the build:
+
+```text
+error: rules/free_shipping.test.luau:5: test "US orders ship free from $50" failed
+           expected { free = true }
+                got { free = false }
+ --> src\main.rs:2:5
+```
+
+Write a field the rule does not have in your Rust code (here `order_total`), and the compiler rejects it, because `Input` is generated from the rule. Renaming a field in the rule breaks the Rust code that uses the old name the same way:
+
+```text
+error[E0560]: struct `Input` has no field named `order_total`
+  --> src\main.rs:11:9
+   |
+11 |         order_total: 8_000,
+   |         ^^^^^^^^^^^ `Input` does not have this field
+   |
+   = note: available fields are: `order_total_cents`
+```
+
+`bree check` reports the same problems as the build, so you can run it while you edit, or let your editor show them as you type ([Editor setup](editors.md)).
+
+## Next steps
+
+- [Rules and types](rules.md): what a rule can declare, share and use.
+- [Tests](testing.md): `test`, `expect`, and what a failure tells you.
+- [Laravel Rust](laravel-rust.md): a service provider and a handler, with a complete example application.
+- [Go](https://github.com/breeso/bree-go): the same rules from Go and Laravel Go.

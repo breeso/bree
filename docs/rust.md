@@ -1,115 +1,128 @@
-# The Rust API
-
-The `bree` crate is the engine every other part of Bree uses. Embed it to evaluate policies inside your own process, with no server to run. For a Laravel Rust application, [`bree-laravel`](laravel-rust.md) wraps it in a service provider.
-
-## Add it
-
-Bree is not on crates.io yet. Depend on it from Git:
+# Rust
 
 ```toml
 [dependencies]
 bree = { git = "https://github.com/breeso/bree" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 ```
 
-While the repository is private, Cargo has to fetch it with your Git credentials. Set `CARGO_NET_GIT_FETCH_WITH_CLI=true`, or add this to `.cargo/config.toml`:
+Requires Rust 1.99 or newer and a C++ compiler. For a Laravel Rust application, see [Laravel Rust](laravel-rust.md), which builds on everything here.
 
-```toml
-[net]
-git-fetch-with-cli = true
-```
-
-Bree builds the Luau VM from source, so the machine building your application needs a C++ compiler.
-
-## Generate bindings
-
-Generate Rust types for the contract you call, and commit the file:
-
-```bash
-bree bindings --policy shipment_eligibility --lang rust --out src/shipment_eligibility.rs
-```
-
-The file holds a serde type for every object and enum in the contract, plus a `Contract` marker that ties them to the policy name and contract version:
+## `bree::rules!`
 
 ```rust
-pub struct Contract;
-
-impl bree::Contract for Contract {
-    const POLICY: &'static str = "shipment_eligibility";
-    const VERSION: u32 = 1;
-    type Input = Input;
-    type Output = Output;
+mod rules {
+    bree::rules!("rules");
 }
 ```
 
-In CI, `bree bindings ... --out src/shipment_eligibility.rs --check` exits with status 1 if the file no longer matches the contract.
+The path is relative to the crate's `Cargo.toml`. While the crate compiles, the macro type checks every rule, module and test in the directory and runs every test. Each problem becomes a compile error naming the file and line; see [Getting started](getting-started.md#break-it) for what they look like.
 
-## Evaluate
+When everything passes, it generates:
+
+| Item | What it is |
+| --- | --- |
+| `rules::<rule>` | a module per rule. `billing/refunds` becomes `rules::billing::refunds` |
+| `rules::<rule>::Input`, `Output` | structs for the rule's types, with every type they use: `Country`, `ServiceLimit`, and so on |
+| `rules::<rule>::Rule` | a marker type implementing `bree::Rule`, for `Engine::decide::<Rule>` |
+| `rules::<rule>::decide(&engine, &input)` | evaluates the rule; the same as `engine.decide::<Rule>(&input)` |
+| `rules::RULES` | a `bree::Bundle`: every rule source, embedded in the binary, and each rule's fingerprint |
+
+Structs derive `Debug`, `Clone`, `PartialEq`, `Serialize` and `Deserialize`. String unions become enums that also derive `Copy`, `Eq`, `Hash` and `Ord`, and have `as_str()` and `Display` returning the Luau string: `Country::Ca.as_str() == "CA"`. Luau comments become doc comments, so your editor shows them on hover.
+
+The crate rebuilds when a rule file changes. To rebuild when a file is added too, add a `build.rs`:
 
 ```rust
-use bree::{Engine, EngineOptions};
+fn main() {
+    println!("cargo::rerun-if-changed=rules");
+}
+```
+
+## Loading rules
+
+```rust
+let engine = bree::Engine::embedded(&rules::RULES)?;
+```
+
+`Engine::embedded` loads the rules compiled into the binary. Like every engine, it checks and tests them as it loads (a few milliseconds), and returns `Err(LoadError)` listing every problem if anything fails.
+
+For anything else, use the builder:
+
+```rust
 use std::time::Duration;
 
-use crate::shipment_eligibility::{Contract, Input, Reason, Service, ServiceLimit};
-
-let engine = Engine::open_with("policies", EngineOptions { reload_interval: Some(Duration::from_secs(1)) })?;
-
-let decision = engine.decide::<Contract>(&Input {
-    origin_postal_prefix: "M5V".into(),
-    destination_postal_prefix: "H2X".into(),
-    weight_grams: 2_500,
-    service: Service::Standard,
-    service_limits: vec![ServiceLimit {
-        service: Service::Standard,
-        max_weight_grams: 30_000,
-        origin_prefixes: vec!["M".into()],
-        destination_prefixes: vec!["H".into()],
-    }],
-})?;
-
-match decision.output.reason {
-    Reason::Eligible => { /* ship it */ }
-    Reason::Overweight | Reason::UnsupportedLane | Reason::ServiceUnavailable => { /* refuse */ }
-}
-println!("decided by {} ({})", decision.revision, decision.revision_digest);
+let engine = bree::Engine::builder()
+    .bundle(&rules::RULES)                   // generated types: refuse rules whose types changed
+    .dir("rules")                            // load from disk instead of the binary
+    .reload_every(Duration::from_secs(1))    // and pick up changes; see Reloading
+    .limits(bree::Limits {
+        max_steps: 1_000_000,
+        max_memory_bytes: 16 * 1024 * 1024,
+        timeout: Duration::from_secs(1),
+    })
+    .on_reload(|event| { /* log it */ })
+    .build()?;
 ```
 
-`Engine::open` loads every policy once and fails with every problem it found if any policy does not load. `Engine::open_with` and a reload interval pick up `bree activate` without a restart; see [Revisions](revisions.md#how-running-applications-notice). `Engine` is `Send + Sync`: open it once and share it, for example in an `Arc`.
+`Engine::open("rules")` loads a directory once, without generated types; use it for tools and tests that evaluate by name.
 
-`decide` validates the input and output against the contract, pins the contract version the bindings came from, and returns a `Decision`:
+An `Engine` is cheap to clone and safe to share between threads. Clones share the same rules, and every evaluation runs in its own VM.
 
-| Field | |
-| --- | --- |
-| `output` | The generated `Output` type |
-| `policy` | The policy name |
-| `contract_version` | The contract version the revision implements |
-| `revision` | The revision that decided, such as `r1` |
-| `revision_digest` | `sha256:` hash of that revision's code and contract |
+## Deciding
 
-Evaluation is synchronous and CPU-bound. In an async server, run it on a blocking thread (for example `tokio::task::spawn_blocking`) if your policies do enough work to matter. `shipment_eligibility` takes about 0.14 ms.
+```rust
+use rules::free_shipping::{self, Country, Input};
 
-## Other entry points
+let decision = free_shipping::decide(&engine, &Input {
+    order_total_cents: 8_000,
+    country: Country::Ca,
+})?;
 
-| Method | Input | Output | Use it for |
-| --- | --- | --- | --- |
-| `decide::<C>(&C::Input)` | Generated type | `Decision<C::Output>` | Calls from your own code |
-| `decide_value::<C>(serde_json::Value)` | Any JSON | `Decision<C::Output>` | Request bodies: the contract, not serde, decides what is valid, and reports every violation |
-| `evaluate(policy, &Value)` | Any JSON | `Evaluation` with a JSON `output` | Policies you have no bindings for |
-| `evaluate_request(&Request)` | A `Request` with an optional `revision` and `contract_version` | `Evaluation` | Evaluating a specific revision, as `bree check` and the HTTP API do |
+decision.output.free;   // bool
+decision.digest;        // "sha256:..."
+decision.rule;          // "free_shipping"
+```
 
-`policies()` and `policy(name)` list what is loaded. `reload()` checks for changes on demand, and `last_reload_error()` says why the last reload was refused, if it was.
+For input you already have as JSON, such as a request body, use `decide_value`. Bree checks the JSON against the rule's `Input` type, so your handler needs no struct of its own, and the output is still typed:
+
+```rust
+let decision = engine.decide_value::<free_shipping::Rule>(body)?;
+```
+
+To evaluate by name, with JSON in and out:
+
+```rust
+let decision = engine.evaluate("free_shipping", &serde_json::json!({
+    "order_total_cents": 8000,
+    "country": "CA",
+}))?;
+```
+
+`evaluate_expecting(rule, Some(fingerprint), &input)` does the same but fails with `types_mismatch` unless the loaded rule has that fingerprint. It is for callers that generated their own types from the rules, such as other languages.
 
 ## Errors
 
-Every method returns `bree::EvalError` on failure:
+Evaluations fail with a `bree::EvalError`:
 
 ```rust
-pub struct EvalError {
-    pub code: ErrorCode,
-    pub message: String,
-    pub violations: Vec<Violation>, // for invalid_input and invalid_output
+match free_shipping::decide(&engine, &input) {
+    Ok(decision) => { /* ... */ }
+    Err(e) if e.code == bree::ErrorCode::InvalidInput => {
+        for v in &e.violations {
+            println!("{}: {}", v.field, v.message);
+        }
+    }
+    Err(e) => return Err(e.into()),
 }
 ```
 
-Match on `code`. A decision that says no, such as `Reason::Overweight`, is an `Ok`; an `Err` means no decision was made. See [the runtime](runtime.md#errors) for every code.
+`EvalError` has a `code`, a `message`, and `violations` for `invalid_input` and `invalid_output`. It serializes to the JSON every integration uses, and `code.http_status()` gives the status `bree serve` would answer with. The codes are listed in [The runtime](runtime.md#errors).
+
+## Inspecting rules
+
+| | |
+| --- | --- |
+| `engine.rules()` | every loaded rule: name, digest, fingerprint |
+| `engine.rule(name)` | one rule, with its types |
+| `engine.reload()` | look for changes now; `Ok(true)` if new rules were loaded |
+| `engine.last_reload_error()` | why the latest change was refused, until one is accepted |
+| `bree::check_dir(path, limits)` | check and test a directory without loading it, as `bree check` does |

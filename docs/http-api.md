@@ -1,116 +1,68 @@
-# The HTTP API
+# HTTP API
 
-`bree serve` puts the engine behind a small JSON API, for applications written in a language that cannot embed it, such as PHP, Node or Python. Rust applications should [embed the engine](rust.md) instead. A Go client that embeds it is being built.
+Rust and Go applications embed the engine and need no server. `bree serve` is for everything else: other languages, tools, or a quick look at the rules from `curl`. It evaluates through the same engine, with the same checks, limits and errors.
 
-The server evaluates with the same engine as everything else, so a request gets the same input and output validation, limits and error codes as `bree run`.
-
-## Run it
-
-```bash
-bree serve --policies policies --addr 127.0.0.1:7171
+```console
+$ bree serve
+bree 0.1.0 serving 1 rule from rules on http://127.0.0.1:7171
 ```
 
-| Option | Environment | Default | |
-| --- | --- | --- | --- |
-| `--addr` | `BREE_ADDR` | `127.0.0.1:7171` | Address to listen on |
-| `--policies` | `BREE_POLICIES` | `policies` | The policy directory |
-| `--reload-interval-ms` | | `1000` | How often to look for policy changes; `0` loads once |
-
-The server has no authentication and no TLS. Keep it on localhost or a private network, next to the applications that call it.
-
-## Evaluate
-
-`POST /v1/policies/{policy}/evaluate`
-
-```bash
-curl -s -X POST http://127.0.0.1:7171/v1/policies/shipment_eligibility/evaluate \
-  -H 'Content-Type: application/json' \
-  -d '{"input":{"origin_postal_prefix":"M5V","destination_postal_prefix":"H2X","weight_grams":2500,"service":"standard","service_limits":[{"service":"standard","max_weight_grams":30000,"origin_prefixes":["M","K"],"destination_prefixes":["H","M","K"]}]}}'
-```
-
-```http
-HTTP/1.1 200 OK
-content-type: application/json
-
-{"policy":"shipment_eligibility","contract_version":1,"revision":"r1","revision_digest":"sha256:f68b32a9ef47dc9410297280db90ab5ffe7543f61038d62891442716fb671e71","output":{"eligible":true,"reason":"eligible"}}
-```
-
-The request body:
-
-| Field | Required | |
+| Option | Default | |
 | --- | --- | --- |
-| `input` | Yes | The policy's input, as its contract describes |
-| `revision` | No | Evaluate this revision instead of the active one |
-| `contract_version` | No | Fail with `contract_mismatch` unless the evaluated revision implements this version. Send it when your code was written against one version |
+| `--rules` (or `BREE_RULES`) | `rules` | the rules directory |
+| `--addr` (or `BREE_ADDR`) | `127.0.0.1:7171` | the address to listen on |
+| `--reload-ms` | `1000` | how often to look for changes to the rules; `0` loads them once |
 
-Any other field is rejected with `invalid_request`, so a typo such as `"inptu"` fails loudly.
+It refuses to start if the rules do not type check or a test fails. While it runs, it picks up changes that pass, keeps the previous rules otherwise, and prints both to standard error ([Reloading](reloading.md)).
 
-The response:
+`bree serve` has no authentication. Bind it to localhost or a private network, or put it behind something that authenticates.
 
-| Field | |
-| --- | --- |
-| `policy` | The policy name |
-| `contract_version` | The contract version the revision implements |
-| `revision` | The revision that decided |
-| `revision_digest` | `sha256:` hash of that revision's code and contract |
-| `output` | The decision, as the output contract describes |
+## `POST /v1/rules/{rule}`
 
-Asking for a revision and a contract version:
+Evaluates a rule. The body is the rule's input. Nested rule names keep their slash: `POST /v1/rules/billing/refunds`.
 
-```bash
-curl -s -X POST http://127.0.0.1:7171/v1/policies/shipment_eligibility/evaluate \
-  -H 'Content-Type: application/json' \
-  -d '{"revision":"r2","contract_version":1,"input":{"origin_postal_prefix":"M5V","destination_postal_prefix":"H2X","weight_grams":22000,"service":"express","service_limits":[{"service":"express","max_weight_grams":30000,"origin_prefixes":["M"],"destination_prefixes":["H","M"]}]}}'
+```console
+$ curl -s -X POST http://127.0.0.1:7171/v1/rules/free_shipping -d '{"order_total_cents":8000,"country":"CA"}'
+{"rule":"free_shipping","digest":"sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c","output":{"free":true}}
 ```
 
-```json
-{"policy":"shipment_eligibility","contract_version":1,"revision":"r2","revision_digest":"sha256:1c7a21be4031bad7e6f0dcc3005034d448b53860fe200eaa1303b2784e507bc9","output":{"eligible":false,"reason":"overweight"}}
+A client with types generated from the rules can send the fingerprint it was built with in a `Bree-Fingerprint` header. If the loaded rule's types have changed since, the call fails with 409 rather than returning output the client cannot read:
+
+```console
+$ curl -s -X POST http://127.0.0.1:7171/v1/rules/free_shipping -H 'Bree-Fingerprint: 0000000000000000' -d '{"order_total_cents":1,"country":"CA"}'
+{"error":{"code":"types_mismatch","message":"the caller was built against the types of free_shipping with fingerprint 0000000000000000, but the loaded rule has ef6a9cd84918712d; regenerate and rebuild the caller"}}
 ```
 
-## Errors
+## `GET /v1/rules` and `GET /v1/rules/{rule}`
 
-Every error has the same shape, with a status that follows from its code:
+The loaded rules, or one of them, with their digests and fingerprints:
 
-```json
-{"error":{"code":"execution_limit_exceeded","message":"the policy ran past its limit of 100000 steps"}}
+```console
+$ curl -s http://127.0.0.1:7171/v1/rules
+{"rules":[{"name":"free_shipping","digest":"sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c","fingerprint":"ef6a9cd84918712d"}]}
 ```
 
-| Status | Code | Example |
-| --- | --- | --- |
-| 400 | `invalid_request` | `` {"error":{"code":"invalid_request","message":"the body must be JSON like {\"input\": {...}}: unknown field `inptu`, expected one of `input`, `revision`, `contract_version` at line 1 column 8"}} `` |
-| 404 | `policy_not_found` | `` {"error":{"code":"policy_not_found","message":"no policy named `nope` is loaded"}} `` |
-| 404 | `revision_not_found` | `` {"error":{"code":"revision_not_found","message":"policy `runaway` has no revision `r9`"}} `` |
-| 404 | `not_found` | `{"error":{"code":"not_found","message":"no such endpoint; the API lives under /v1"}}` |
-| 409 | `contract_mismatch` | `` {"error":{"code":"contract_mismatch","message":"the caller expects contract version 2, but revision r1 of `shipment_eligibility` implements version 1"}} `` |
-| 422 | `invalid_input` | See below |
-| 500 | `invalid_output`, `policy_error` | The policy is broken. Fix it and add a fixture |
-| 500 | `execution_limit_exceeded` | `{"error":{"code":"execution_limit_exceeded","message":"the policy ran past its limit of 100000 steps"}}` |
-| 500 | `memory_limit_exceeded` | `{"error":{"code":"memory_limit_exceeded","message":"the policy tried to use more than 4194304 bytes of memory"}}` |
+## `GET /v1/health`
 
-`invalid_input` and `invalid_output` list every violation, each with a JSON Pointer:
-
-```json
-{"error":{"code":"invalid_input","message":"the input does not match the shipment_eligibility contract, version 1","violations":[{"path":"/origin_postal_prefix","message":"must match the pattern ^[A-Z0-9]{1,5}$"},{"path":"/weight_grams","message":"must be at least 1"},{"path":"/service","message":"must be one of: standard, express, overnight"}]}}
-```
-
-A 200 is a decision, including a decision that says no. Anything else means no decision was made. Branch on `code`; `message` is for people and may change. [The runtime](runtime.md#errors) describes each code.
-
-## Other endpoints
-
-`GET /v1/health`
-
-```json
+```console
+$ curl -s http://127.0.0.1:7171/v1/health
 {"status":"ok","bree":"0.1.0","last_reload_error":null}
 ```
 
-`last_reload_error` is the reason the last policy reload was refused, if it was. The server keeps serving the policies it had.
+`last_reload_error` is the reason the latest change to the rules was refused, until a change is accepted. Alert on it: while it is set, the server is deciding with older rules than the ones on disk.
 
-`GET /v1/policies` lists every loaded policy, and `GET /v1/policies/{policy}` describes one:
+## Errors
+
+Errors have the same shape in every integration, with the status from the [error table](runtime.md#errors):
 
 ```json
-{"name":"shipment_eligibility","active_revision":"r1","active_revision_digest":"sha256:f68b32a9ef47dc9410297280db90ab5ffe7543f61038d62891442716fb671e71","contract_version":1,"revisions":["r1","r2"],"contract_versions":[1]}
+{"error":{"code":"invalid_input","message":"the input was rejected","violations":[{"field":"order_total_cents","message":"must not be negative"}]}}
 ```
 
-## Versioning
-
-Every route lives under `/v1`, and any other path answers `not_found`.
+| | Status |
+| --- | --- |
+| Body is not JSON (`invalid_request`) | 400 |
+| No such rule (`rule_not_found`), or no such route (`not_found`) | 404 |
+| `Bree-Fingerprint` does not match (`types_mismatch`) | 409 |
+| Input rejected (`invalid_input`) | 422 |
+| The rule failed (`invalid_output`, `rule_error`, `execution_limit_exceeded`, `memory_limit_exceeded`) | 500 |

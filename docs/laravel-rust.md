@@ -1,12 +1,12 @@
 # Laravel Rust
 
-`bree-laravel` adds Bree to a [Laravel Rust](https://crates.io/crates/laravel-rust) application. Policies run inside the application process, in the same engine as `bree check`, so there is no Bree server to deploy and no network hop on the request path.
+`bree-laravel` adds Bree to a [Laravel Rust](https://crates.io/crates/laravel-rust) application. Rules are compiled into the application with `bree::rules!` and evaluated inside its process, so there is no Bree server to deploy and no network hop on the request path.
 
 It works with `laravel-rust` 0.1.4 and later 0.1 releases. This repository builds and tests against 0.1.5.
 
 ## Run the example
 
-[`examples/laravel-rust`](../examples/laravel-rust) is a Laravel Rust application with one route, `POST /api/shipments/eligibility`, that asks the `shipment_eligibility` policy whether a parcel can ship.
+[`examples/laravel-rust`](../examples/laravel-rust) is a Laravel Rust application with one route, `POST /api/shipments/eligibility`, that asks the `shipment_eligibility` rule whether a parcel can ship. Its rule and tests are in [`examples/laravel-rust/rules`](../examples/laravel-rust/rules).
 
 Requires Rust 1.99+ and a C++ compiler. From the repository root:
 
@@ -14,43 +14,52 @@ Requires Rust 1.99+ and a C++ compiler. From the repository root:
 cd examples/laravel-rust
 cp .env.example .env
 cargo run -- key:generate
-cargo run
+cargo run -- serve
 ```
 
-The application listens on `http://127.0.0.1:8000` and reads the repository's `policies/` directory. In another terminal:
+The application listens on `http://127.0.0.1:8000` (`--port` changes it). In another terminal:
 
 ```console
 $ curl -s -X POST http://127.0.0.1:8000/api/shipments/eligibility \
-    -H 'Content-Type: application/json' \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
     -d '{"origin_postal_prefix":"M5V","destination_postal_prefix":"H2X","weight_grams":22000,"service":"express","service_limits":[{"service":"express","max_weight_grams":30000,"origin_prefixes":["M"],"destination_prefixes":["H","M"]}]}'
-{"eligible":true,"reason":"eligible","revision":"r1"}
+{"eligible":false,"reason":"overweight","digest":"sha256:101d5f62411af7044de482d4ad188fdc991faf6c3d1d4d7881527e6d2859b9ee"}
 ```
 
-Input that breaks the contract gets Bree's `invalid_input` error with status 422, listing every problem:
-
-```console
-$ curl -s -X POST http://127.0.0.1:8000/api/shipments/eligibility \
-    -H 'Content-Type: application/json' \
-    -d '{"origin_postal_prefix":"m5v","destination_postal_prefix":"H2X","weight_grams":0,"service":"drone","service_limits":[]}'
-{"error":{"code":"invalid_input","message":"the input does not match the shipment_eligibility contract, version 1","violations":[{"path":"/origin_postal_prefix","message":"must match the pattern ^[A-Z0-9]{1,5}$"},{"path":"/weight_grams","message":"must be at least 1"},{"path":"/service","message":"must be one of: standard, express, overnight"}]}}
-```
-
-Now change the rule while the application keeps running. From the repository root, in the second terminal:
-
-```console
-$ bree activate shipment_eligibility r2
-shipment_eligibility: r1 -> r2 (sha256:1c7a21be4031bad7e6f0dcc3005034d448b53860fe200eaa1303b2784e507bc9)
-```
-
-Send the first request again. Within a second, with no rebuild or restart, the answer changes and names the new revision:
+Express parcels are capped at 20 kg by the rule, below the carrier's 30 kg. Input the rule's types do not allow gets a 422 naming the field:
 
 ```json
-{"eligible":false,"reason":"overweight","revision":"r2"}
+{"error":{"code":"invalid_input","message":"the input does not match the Input type of shipment_eligibility","violations":[{"field":"service","message":"must be one of \"standard\", \"express\", \"overnight\""}]}}
 ```
 
-Run `bree activate shipment_eligibility r1` to put it back.
+and so does input the rule rejects with `invalid`:
 
-The example's tests run the policy's fixtures through the generated bindings: `cargo test -p bree-example-laravel-rust`.
+```json
+{"error":{"code":"invalid_input","message":"the input was rejected","violations":[{"field":"origin_postal_prefix","message":"must be 1 to 5 upper-case letters or digits, such as M5V"}]}}
+```
+
+The example's `.env.example` sets `BREE_RULES=rules`, so the running application watches `rules/` ([Reloading](reloading.md)). Raise `EXPRESS_MAX_GRAMS` to `25000` in `rules/shipment_eligibility.luau` while it runs, and the log says why nothing changed:
+
+```text
+WARN bree_laravel: bree: kept the previous rules because the rules have 1 problem:
+  rules/shipment_eligibility.test.luau:42: test "express is capped at 20 kg, below the carrier's 30 kg" failed
+    expected { eligible = false, reason = "overweight" }
+         got { eligible = true, reason = "eligible" }
+```
+
+Update that test to match (a 26 kg parcel, "capped at 25 kg") and the change goes live within a second, with no rebuild:
+
+```text
+INFO bree_laravel: bree: loaded shipment_eligibility rule=shipment_eligibility digest=sha256:2b50dc723edf6457f50e9ce8ce341909ad39047783b552944e365c32756e88b3
+```
+
+```json
+{"eligible":true,"reason":"eligible","digest":"sha256:2b50dc723edf6457f50e9ce8ce341909ad39047783b552944e365c32756e88b3"}
+```
+
+The next `cargo build` compiles the new rule in. Put the files back with `git checkout examples/laravel-rust/rules`.
+
+The example's tests send requests through the application: `cargo test -p bree-example-laravel-rust`.
 
 ## Add Bree to your application
 
@@ -62,68 +71,75 @@ bree = { git = "https://github.com/breeso/bree" }
 bree-laravel = { git = "https://github.com/breeso/bree" }
 ```
 
-While the repository is private, fetch it with your Git credentials: set `CARGO_NET_GIT_FETCH_WITH_CLI=true`, or `git-fetch-with-cli = true` under `[net]` in `.cargo/config.toml`.
+### 2. Compile the rules in
 
-### 2. Register the provider
+Put your rules in `rules/` next to `Cargo.toml` (`bree init` starts one), and in `src/lib.rs`:
+
+```rust
+/// The rules in `rules/`, type checked and tested when this crate compiles.
+pub mod rules {
+    bree::rules!("rules");
+}
+```
+
+Add a `build.rs` so the crate rebuilds when a rule file is added:
+
+```rust
+fn main() {
+    println!("cargo::rerun-if-changed=rules");
+}
+```
+
+### 3. Register the provider
 
 In `src/app.rs`:
 
 ```rust
+use crate::rules;
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(bree_laravel::BreeServiceProvider);
+            providers.add(bree_laravel::BreeServiceProvider::new(&rules::RULES));
         })
         // ...
 }
 ```
 
-The provider registers a `Bree` singleton and loads the policies while the application boots. If they do not load, the application does not start, so a broken policy directory never serves requests.
+The provider registers a `Bree` singleton and loads the rules while the application boots. If they do not load, because a test fails or a rule's types no longer match the ones compiled in, the application does not start.
 
-### 3. Configure it
+### 4. Decide in a handler
 
-| Variable | Default | |
-| --- | --- | --- |
-| `BREE_POLICIES` | `policies` | The policy directory, relative to where the application runs |
-| `BREE_RELOAD_INTERVAL_MS` | `1000` | How often to look for policy changes. `0` loads once at startup |
-
-### 4. Generate bindings
-
-```bash
-bree bindings --policy shipment_eligibility --lang rust --out src/shipment_eligibility.rs
-```
-
-and declare the module in `src/lib.rs`: `pub mod shipment_eligibility;`.
-
-### 5. Use it in a handler
-
-Take `Inject<Bree>`. For a request body, `decide_value` lets the contract validate the raw JSON, so a client gets Bree's error with every violation rather than the first serde error:
+Take `Inject<Bree>`. It derefs to `bree::Engine`, so everything in [Rust](rust.md) works on it. For a request body, `decide_value` checks the raw JSON against the rule's `Input` type, so the client gets every problem at once, named by field:
 
 ```rust
 use bree_laravel::{Bree, error_response};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::shipment_eligibility::{Contract, Reason};
+use crate::rules::shipment_eligibility::{self, Reason};
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Eligibility {
     pub eligible: bool,
     pub reason: Reason,
-    pub revision: String,
+    /// Which version of the rule decided: a digest of its source.
+    pub digest: String,
 }
 
 pub async fn eligibility(bree: Inject<Bree>, request: Request) -> laravel::Result<Response> {
     let input: serde_json::Value = request.json()?;
-    Ok(match bree.decide_value::<Contract>(input) {
-        Ok(decision) => Json(Eligibility {
-            eligible: decision.output.eligible,
-            reason: decision.output.reason,
-            revision: decision.revision,
-        })
-        .into_response(),
-        Err(error) => error_response(&error),
-    })
+    Ok(
+        match bree.decide_value::<shipment_eligibility::Rule>(input) {
+            Ok(decision) => Json(Eligibility {
+                eligible: decision.output.eligible,
+                reason: decision.output.reason,
+                digest: decision.digest,
+            })
+            .into_response(),
+            Err(error) => error_response(&error),
+        },
+    )
 }
 ```
 
@@ -133,10 +149,31 @@ and route it in `src/routes/api.rs`:
 route.post("/shipments/eligibility", shipments::eligibility);
 ```
 
-When your code builds the input itself, use the typed `bree.decide::<Contract>(&input)` instead. See [the Rust API](rust.md).
+When your code builds the input itself, call the generated function instead: `shipment_eligibility::decide(&bree, &input)`.
 
-`error_response` renders an error the way the [HTTP API](http-api.md) does: `{"error": {"code", "message", "violations"}}` with the code's status, such as 422 for `invalid_input`. A body that is not JSON at all never reaches Bree: `request.json()` fails first, and Laravel answers with its own 400 response.
+`error_response` renders an error the way the [HTTP API](http-api.md) does: `{"error": {"code", "message", "violations"}}` with the code's status, such as 422 for `invalid_input`. A body that is not JSON never reaches Bree: `request.json()` fails first, and Laravel answers with its own 400.
+
+## Configuration
+
+| Variable | Default | |
+| --- | --- | --- |
+| `BREE_RULES` | (empty) | A rules directory to load and watch, relative to where the application runs. Empty uses the rules compiled in. |
+| `BREE_RELOAD_INTERVAL_MS` | `1000` | How often to look for changes in `BREE_RULES`. `0` loads once at startup. |
+
+Reloads and refused changes are logged through `tracing`, as above.
+
+## Testing
+
+Tests built with `#[laravel::test]` boot the whole application, rules included. Set `BREE_RULES` to empty in your testing configuration so tests use the rules compiled in, as the example does in `src/testing.rs`:
+
+```rust
+.with_envs([
+    ("APP_ENV", "testing"),
+    ("BREE_RULES", ""),
+    // ...
+])
+```
 
 ## Deploying
 
-Ship the policy directory with the application, or put it where `BREE_POLICIES` points on the server. Activating a revision there takes effect in running applications within the reload interval. See [Revisions](revisions.md#distributing-policies).
+With `BREE_RULES` empty, the rules are part of the binary: deploy the application as usual, and every rule change goes through your build, its tests and your review. If you set `BREE_RULES` in production, ship the rules directory with the application; changes made there are used once they pass, and logged either way.

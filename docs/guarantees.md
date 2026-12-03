@@ -1,109 +1,67 @@
 # What each check guarantees
 
-A Bree policy passes through several checks between the editor and a decision. Each one catches a different kind of mistake, and none catches everything. This page says what each guarantees, and what it does not, so you know which one to rely on for what.
+Bree checks rules at several points: while you edit, when your application builds, when it loads the rules, and on every call. This page lists which mistakes each point catches, and what Bree cannot catch for you.
 
-| Layer | When | Catches | Does not catch |
-| --- | --- | --- | --- |
-| [Contract loading](#contract-loading) | `bree check`, and whenever policies load | Schemas outside the supported subset, and names no binding could use | Anything about the policy's code |
-| [Generated files](#generated-files) | `bree check`, `bree gen --check`, `bree bindings --check` | Types that no longer match the schemas | Hand edits to generated files that still match |
-| [Luau type checker](#the-luau-type-checker) | `bree check` | Wrong field names, wrong types, return values that do not fit the output contract | Constraints such as `minimum` or `pattern`, and wrong logic |
-| [Fixtures](#fixtures) | `bree check` | Wrong decisions on the inputs you wrote down | Wrong decisions on inputs you did not |
-| [Runtime validation](#runtime-validation) | Every evaluation | Any input or output that breaks the contract, and runaway policies | Valid but wrong decisions |
-| [Rust compiler](#the-rust-compiler) | Building your application | Calling a policy with the wrong shape of data, unhandled reason codes | Values that break a constraint, such as a negative weight |
-| [Go compiler](#the-go-compiler) | Building your application | Calling a policy with the wrong shape of data | Unknown enum values, values that break a constraint |
+## Mistakes and where they stop
 
-`bree check` runs the first four and exits with status 1 if any reports an error. Run it in CI on every change to the policy directory.
+| Mistake | Stopped by | Where |
+| --- | --- | --- |
+| A misspelled field, a `string` used as a number, a missing `end` | the Luau type checker, strict mode | editor, `bree check`, `cargo build`, `go generate`, load |
+| A rule that returns the wrong shape, or forgets a case and returns `nil` | the check that a rule returns `(Input) -> Output` | same |
+| A test that passes impossible input or expects an impossible output | type checking of test files | same |
+| Logic that is wrong but well typed (`>` for `>=`) | the rule's tests | `bree check`, `cargo build`, `go generate`, load and reload |
+| Rust or Go code using a field the rule does not have | the Rust or Go compiler, against generated types | `cargo build`, `go build` |
+| An application running against rules whose types changed since it was built | the fingerprint check | load and reload |
+| Input that does not match `Input`, or a value the rule rejects with `invalid` | input validation | every call: `invalid_input` |
+| Output that escapes its type, for example through a cast to `any` | output validation | every call: `invalid_output` |
+| A loop that never ends, or a rule that uses too much memory | step, memory and time limits | every call |
 
-## Contract loading
+## Build time
 
-Every schema is parsed against Bree's [subset of JSON Schema](contracts.md). A keyword outside the subset is an error with its location, not a warning and not ignored, because a constraint Bree silently skipped would be one nobody enforces.
+In Rust, `bree::rules!` does all of the first four rows while the crate compiles; any failure is a compile error with the file and line. In Go, `bree-gen` (run by `go generate`) does the same before it writes `bree_rules.go`, and writes nothing when anything fails, so the previous generated file stays in place and CI can catch a stale one with `bree-gen -check`.
 
-**Guarantees:** every constraint in a contract is one Bree enforces at runtime, and every type in it can be generated for Luau, Rust and Go.
-
-## Generated files
-
-`bree check` regenerates each contract's `types.luau` in memory and compares it with the file on disk. `bree bindings --check` does the same for a Rust or Go bindings file.
-
-**Guarantees:** the types the Luau checker and your compiler see are the ones the schemas describe.
-
-## The Luau type checker
-
-`bree check` runs `luau-analyze` 0.748, the official Luau checker, in strict mode on every revision. Besides checking the code as written, it checks that the entry module's function has the type `(Contract.Input) -> Contract.Output`, using the freshly generated types.
-
-It catches mistakes like a misspelled field:
+`examples/typed-but-wrong` is a crate whose rule type checks but fails one test. CI builds it and requires the build to fail with this message:
 
 ```text
-error[types] shipment_eligibility@r1 policies/shipment_eligibility/revisions/r1/policy.luau:35: TypeError: Key 'weigth_grams' not found in table 'Input'
+error: rules/shipment_eligibility.test.luau:29: test "a parcel exactly at the weight limit ships" failed
+           expected { eligible = true, reason = "eligible" }
+                got { eligible = false, reason = "overweight" }
 ```
 
-or a reason code the contract does not have, or a missing field in the returned table.
+## Load time
 
-**Guarantees:** the policy reads only fields the input has, uses them as their types, and returns something shaped like the output.
+Every engine type checks the rules and runs their tests when it loads them, whatever loaded them: an application at startup, a reload, `bree serve`, `bree run`. An application built with generated types also checks each rule's fingerprint: a hash of its `Input` and `Output` types. If the rules it loads have different types from the ones it was compiled against, it refuses them:
 
-**Does not guarantee:**
-
-- **Constraints.** Luau types have no `minimum`, `maxLength` or `pattern`. A policy can return `{ eligible = true, reason = "eligible" }` with a constraint-breaking value in another field and type check.
-- **Correct logic.** See the example below.
-- **Soundness.** Luau's type system is gradual. An `any` passes everywhere, and some operations are typed more loosely than they behave: looking up a key in a `{ [string]: number }` table is typed as `number`, even when the key is missing and the result is `nil`. The engine still catches what follows at runtime, as a `policy_error` or `invalid_output`.
-
-## Fixtures
-
-Every fixture of every revision is evaluated through the real engine, with input and output validation, and its result compared with the expected output or error code.
-
-**Guarantees:** on each input you wrote a fixture for, the revision makes exactly the decision you wrote down.
-
-**Does not guarantee:** anything about other inputs. Fixtures are as good as the cases you choose. Write one for each reason code, each boundary (exactly at a limit, one over), and each kind of malformed input you care about.
-
-### Typed, but wrong
-
-[`examples/typed-but-wrong`](../examples/typed-but-wrong) is `shipment_eligibility` with one comparison changed:
-
-```diff
--	if input.weight_grams > limit.max_weight_grams then
-+	if input.weight_grams >= limit.max_weight_grams then
+```text
+rules/shipment_eligibility.luau: changed its Input or Output types since this application was built (fingerprint 23dedf5065136b58 became fb3be3b30efe8eea); rebuild the application to use them
 ```
 
-Comparing two integers is well typed, so the Luau checker passes it. The `at_weight_limit` fixture does not, because a 30,000 g parcel on a 30,000 g service should still ship:
+A rule the application was built with that has gone missing is refused the same way.
 
-```console
-$ bree --policies examples/typed-but-wrong/policies check
-error[fixture] shipment_eligibility@r1 examples/typed-but-wrong/policies/shipment_eligibility/revisions/r1/fixtures/at_weight_limit.json: fixture `at_weight_limit`: expected output {"eligible":true,"reason":"eligible"} but the policy returned {"eligible":false,"reason":"overweight"}
-checked 1 policy, 1 revision: 5 fixtures passed, 1 failed; types: luau-analyze (...)
-FAILED: 1 error
+At startup that stops the application from starting. On a reload it keeps the rules that were already serving. Either way, generated types and the rules they describe never disagree at run time. Callers that evaluate by name can send the fingerprint they were built with (the `Bree-Fingerprint` header in the [HTTP API](http-api.md)) and get `types_mismatch` instead of a decision.
+
+## Call time
+
+Every call checks the input against `Input` before the rule runs and the output against `Output` after it returns, listing every problem:
+
+```json
+{"error":{"code":"invalid_input","message":"the input does not match the Input type of free_shipping","violations":[{"field":"order_total_cents","message":"must be a whole number"},{"field":"country","message":"must be one of \"CA\", \"US\""},{"field":"x","message":"is not a field of this type"}]}}
 ```
 
-Types tell you the policy returns a valid `Output`. Only fixtures tell you it returns the right one. `crates/bree/tests/typed_but_wrong.rs` keeps this example failing in exactly this way.
+Fields the type does not declare are rejected rather than ignored, so a misspelled optional field in a request does not silently fall back to its default.
 
-## Runtime validation
+The output check is a backstop. The type checker already proves a rule returns an `Output`, unless the rule opts out with a cast:
 
-Every evaluation validates the input before the policy runs and the output after, against the full contract, constraints included. This happens in the engine itself, so it is the same for `bree run`, the Rust API, Laravel Rust and the HTTP API. Execution and memory limits are enforced on the same path.
+```lua
+return ({ ok = "yes" } :: any)
+```
 
-**Guarantees:**
+```json
+{"error":{"code":"invalid_output","message":"liar returned something its Output type does not allow","violations":[{"field":"ok","message":"must be a boolean, got a string"}]}}
+```
 
-- A policy never sees input that breaks its contract. The caller gets `invalid_input` with every violation listed.
-- A caller never gets output that breaks the contract. A policy that returns one fails with `invalid_output`.
-- A policy cannot run forever or use unbounded memory.
+## What Bree cannot check
 
-**Does not guarantee:** that a valid decision is the right one. That is what fixtures are for.
-
-See [the runtime](runtime.md) for the error codes and limits.
-
-## The Rust compiler
-
-`bree bindings --lang rust` generates serde types and a `Contract` marker for each contract version. [`Engine::decide`](rust.md) takes the generated `Input` and returns the generated `Output`.
-
-**Guarantees:**
-
-- You cannot call a policy with a missing field, a misspelled one, or the wrong type, because it would not compile.
-- Reason codes are Rust enums, so a `match` that misses one does not compile.
-- The call pins the contract version the bindings came from. If the active revision implements another version, the call fails with `contract_mismatch` instead of mis-reading the output.
-
-**Does not guarantee:** constraints. `weight_grams: -5` compiles; the engine rejects it with `invalid_input`.
-
-## The Go compiler
-
-`bree bindings --lang go` generates Go structs, and a string type with constants for each enum. The Go client that evaluates policies with them is not available yet.
-
-**Guarantees:** you cannot build a struct with a missing field name or the wrong field type.
-
-**Does not guarantee:** enum values or constraints. Go string types accept any string, so `contract.Service("drone")` compiles, and the engine rejects it with `invalid_input`. A Go `switch` over reason codes is not checked for exhaustiveness.
+- **Cases nobody tested.** Tests prove the cases they cover. Test each boundary: at the limit and one past it.
+- **What the numbers mean.** `weight_grams: int` and `weight_kg: int` are the same type. Put the unit in the name.
+- **Whether the input is true.** Bree checks that the input has the right shape and passes `invalid` checks, not that the carrier's limits you passed in are current.

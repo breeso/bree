@@ -1,86 +1,83 @@
 # The runtime
 
-Every way of evaluating a policy (`bree run`, `bree check`, the Rust API, Laravel Rust and `bree serve`) goes through one engine, in `crates/bree`. This page describes what that engine lets a policy do, how it limits it, and how it reports failure.
+Every integration, from the Rust API to Laravel Go to `bree serve`, evaluates through the same Rust engine. This page describes what one evaluation does, its limits, its errors and its cost.
 
 ## One evaluation
 
-1. Validate the input against the contract's `input.schema.json`. If it fails, the policy never runs.
-2. Start a fresh, sandboxed Luau VM. Nothing carries over from one evaluation to the next.
-3. Load the revision's entry module from bytecode compiled when the policy loaded, and call the function it returns with the input.
-4. Convert the returned table to JSON, guided by the output contract, and validate it against `output.schema.json`.
-5. Return the output with the policy name, contract version, revision id and revision digest.
+1. The input, as JSON, is checked against the rule's `Input` type. Every problem is collected, not just the first.
+2. A fresh Luau VM is created for this call, with the [sandboxed globals](rules.md#what-a-rule-can-use) and the rule's precompiled bytecode. Nothing is shared with any other call, so one evaluation cannot affect the next.
+3. The rule runs under the step, memory and time limits.
+4. The output is checked against the rule's `Output` type and converted back to JSON.
 
-On this repository's `shipment_eligibility` policy, that takes about 0.14 ms at the median and 0.3 ms at the 99th percentile on a desktop machine. Measure your own with:
-
-```bash
-cargo run --release -p bree --example latency -- policies
-```
-
-## What a policy can use
-
-Policies get Luau's `table`, `string`, `math`, `utf8`, `bit32` and `buffer` libraries, and the basic functions such as `pairs`, `ipairs`, `type`, `tostring`, `tonumber`, `select`, `error`, `pcall` and `assert`.
-
-They do not get:
-
-| Removed | Why |
-| --- | --- |
-| `os`, `io` | No clock, files, processes or environment variables |
-| `math.random`, `math.randomseed` | The same input must always give the same decision |
-| `print` | Nowhere to print to; return what you want to know |
-| `debug`, `getfenv`, `setfenv`, `loadstring`, `newproxy`, `collectgarbage`, `gcinfo` | No way around the sandbox or into the VM |
-
-There is no network access, and `require` loads only the revision's own modules and its contract types (see [Modules](policies.md#modules)). The VM also runs in Luau's sandbox mode, which makes the built-in libraries and globals read-only.
-
-### Determinism
-
-A decision depends only on the input and the revision. Anything else the decision needs comes in as input:
-
-- **Time.** Pass `now` as a field, such as an ISO 8601 string or a Unix timestamp, rather than reading a clock.
-- **External data.** Pass the data the decision is about. `shipment_eligibility` receives the carrier's `service_limits` in the request instead of fetching them, so a fixture can pin them down and a decision can be replayed later from its input.
-
-Same input, same revision, same output. That is what makes fixtures meaningful and decisions reproducible.
-
-## Limits
-
-Each policy has three limits, set in its `policy.json` (see [policy.json](policies.md#policyjson) for the defaults):
-
-| Limit | What it counts | Error |
-| --- | --- | --- |
-| `max_steps` | Luau interrupt checks, which happen about once per loop iteration and function call | `execution_limit_exceeded` |
-| `timeout_ms` | Wall-clock time, checked every 1,024 steps | `execution_limit_exceeded` |
-| `max_memory_bytes` | Memory the VM allocates, including the input | `memory_limit_exceeded` |
-
-A policy that hits a limit stops at once and the caller gets the error. The `runaway` policy in this repository exists to prove that: one input loops forever and one allocates forever, and its fixtures expect both errors.
-
-One gap to know about: time is checked between steps, so time spent inside a single library call, such as one `string.rep` or `string.find` on a very large string, is not interrupted until the call returns. The memory limit still applies inside the call.
-
-## Errors
-
-A decision is a successful evaluation, even when the decision is "no". `{"eligible": false, "reason": "overweight"}` is a normal output. Errors are for everything else, and each has a stable code:
-
-| Code | HTTP status | Meaning |
-| --- | --- | --- |
-| `invalid_request` | 400 | The request itself is malformed: not JSON, no `input`, or an unknown field in an HTTP request body. |
-| `invalid_input` | 422 | The input does not match the input contract. Comes with `violations`. |
-| `policy_not_found` | 404 | No policy by that name is loaded. |
-| `revision_not_found` | 404 | The policy has no revision by that id. |
-| `contract_mismatch` | 409 | The caller pinned a contract version the revision does not implement. |
-| `invalid_output` | 500 | The policy returned something the output contract does not allow. Comes with `violations`. |
-| `policy_error` | 500 | The policy raised an error, such as indexing `nil`, or did not return a function. |
-| `execution_limit_exceeded` | 500 | The policy ran past `max_steps` or `timeout_ms`. |
-| `memory_limit_exceeded` | 500 | The policy tried to allocate past `max_memory_bytes`. |
-
-`violations` is a list of `{ "path", "message" }`, where `path` is a JSON Pointer into the input or output:
+The result is a decision:
 
 ```json
 {
-  "code": "invalid_input",
-  "message": "the input does not match the shipment_eligibility contract, version 1",
-  "violations": [
-    { "path": "/origin_postal_prefix", "message": "must match the pattern ^[A-Z0-9]{1,5}$" },
-    { "path": "/weight_grams", "message": "must be at least 1" }
-  ]
+  "rule": "free_shipping",
+  "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
+  "output": { "free": true }
 }
 ```
 
-Branch on `code`, never on `message`. Messages are for people and may change.
+`digest` is a SHA-256 of the rule's source and the source of every module it requires, directly or not. Store it next to decisions you need to explain later: with the input and the digest, you can find the exact code and run the decision again.
+
+A decision whose answer is no (`{ "free": false }`) is a successful evaluation. Errors are for evaluations that produced no decision.
+
+## Limits
+
+| Limit | Default | Error |
+| --- | --- | --- |
+| Steps (roughly, loop iterations and calls) | 1,000,000 | `execution_limit_exceeded` |
+| Memory allocated by the VM | 16 MiB | `memory_limit_exceeded` |
+| Wall-clock time | 1 second | `execution_limit_exceeded` |
+
+```json
+{"error":{"code":"execution_limit_exceeded","message":"the rule ran past its limit of 1000000 steps"}}
+{"error":{"code":"memory_limit_exceeded","message":"the rule tried to use more than 16777216 bytes of memory"}}
+```
+
+Business rules rarely get near these; they exist so a mistake such as a loop that never ends fails one call instead of hanging a request thread. Tests run under the same limits, so a test that sends a rule into an endless loop fails instead of hanging the build. Change them in Rust with [`Builder::limits`](rust.md#loading-rules) and in Go with `bree.WithLimits`.
+
+## Errors
+
+Every integration reports the same codes. `bree serve` and `bree_laravel::error_response` answer with the status in the last column.
+
+| Code | Meaning | Status |
+| --- | --- | --- |
+| `invalid_request` | The request is malformed, such as a body that is not JSON | 400 |
+| `rule_not_found` | No rule with that name is loaded | 404 |
+| `types_mismatch` | The caller was built against different `Input` or `Output` types than the loaded rule has | 409 |
+| `invalid_input` | The input does not match `Input`, or the rule called `invalid` | 422 |
+| `invalid_output` | The rule returned something its `Output` type does not allow | 500 |
+| `rule_error` | The rule raised an error, for example with `error()` | 500 |
+| `execution_limit_exceeded` | The rule ran past its step or time limit | 500 |
+| `memory_limit_exceeded` | The rule tried to use more memory than its limit | 500 |
+
+A 4xx means the caller sent something wrong. A 5xx means the rule failed, and is worth an alert.
+
+`invalid_input` and `invalid_output` errors list their problems as violations. `field` is a dotted path such as `service_limits.0.max_weight_grams`, counting array positions from 0, and is empty for the value as a whole:
+
+```json
+{"error":{"code":"invalid_input","message":"the input does not match the Input type of free_shipping","violations":[{"field":"order_total_cents","message":"must be a whole number"},{"field":"country","message":"must be one of \"CA\", \"US\""},{"field":"x","message":"is not a field of this type"}]}}
+```
+
+A `rule_error` message gives the file and line:
+
+```json
+{"error":{"code":"rule_error","message":"boom.luau:5: boom"}}
+```
+
+## Cost
+
+Rules are type checked, tested and compiled to bytecode once, when they load. Each evaluation then validates, runs the bytecode in a fresh VM, and validates again.
+
+`cargo run --release -p bree --example latency` measures it with the `shipment_eligibility` rule from `examples/laravel-rust`, through the same `Engine` every integration uses. On a 16-thread Windows desktop:
+
+```text
+load: type check, run the tests, compile (once, at startup): 23.2713ms
+evaluate: p50 143.9µs  p99 311.8µs  max 658.7µs
+evaluate while the reload thread checks every 10 ms: p50 147.6µs  p99 357.1µs  max 704.6µs
+one reload check with nothing changed (hash the directory): 137.462µs
+```
+
+So about 0.14 ms per decision, with no network hop, and no measurable cost from [reloading](reloading.md) in the background. An engine is safe to share between threads; evaluations run in parallel.

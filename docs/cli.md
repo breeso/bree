@@ -1,120 +1,90 @@
 # The bree command
 
-```text
-bree [--policies <dir>] <command>
+```bash
+cargo install --git https://github.com/breeso/bree bree-cli
 ```
 
-Every command reads the policy directory given by `--policies`, or the `BREE_POLICIES` environment variable, or `policies` in the current directory. A directory with no policies in it is an error, so a wrong path fails instead of checking nothing.
+Every command takes `--rules <dir>` (or `BREE_RULES`), the rules directory, which defaults to `rules`.
 
-Exit status is 0 on success and 1 on any error, with the reason on standard error, except where a command says otherwise below.
+## `bree init`
 
-## bree check
+Starts a rules directory:
 
-Validate contracts, generated types, Luau types and fixtures. Exits with 1 on any error.
+```console
+$ bree init
+wrote   rules/bree.d.luau
+wrote   rules/free_shipping.luau
+wrote   rules/free_shipping.test.luau
 
-| Option | |
-| --- | --- |
-| `--policy <name>` | Only check this policy |
-| `--revision <id>` | Only check this revision of `--policy` |
-| `--luau-analyze <path>` | The Luau checker. Default: `BREE_LUAU_ANALYZE`, then `luau-analyze` on `PATH` |
-| `--skip-typecheck` | Skip Luau type checking. Reported as a warning, never as a pass |
-| `--json` | Print the report as JSON |
+Next: bree check
+```
 
-Each finding names its stage: `load`, `contract`, `generated`, `types` or `fixture`. [What each check guarantees](guarantees.md) explains them.
+`bree.d.luau` declares Bree's globals (`int`, `invalid`, `test`, `expect`) for your editor ([Editor setup](editors.md)). The example rule and its tests are only written into a directory with no `.luau` files yet. Run `bree init` again after upgrading Bree to refresh `bree.d.luau`; it never overwrites your own files.
+
+## `bree check`
+
+Type checks every rule, module and test in strict mode, then runs every test:
 
 ```console
 $ bree check
-checked 2 policies, 3 revisions: 16 fixtures passed, 0 failed; types: luau-analyze (.tools/luau-0.748/luau-analyze)
-ok
+ok   free_shipping  3 tests passed
+
+1 rule, 3 tests passed
 ```
 
-With `--json`:
+Exits 0 when everything passes and 1 otherwise, so it fits in CI and pre-commit hooks. Problems print as `file:line: message`:
+
+```text
+rules/free_shipping.test.luau:5: test "US orders ship free from $50" failed
+    expected { free = true }
+         got { free = false }
+
+FAIL free_shipping  1 of 3 tests failed
+
+1 rule: 2 tests passed, 1 failed
+```
+
+`--json` prints the same report for tools: `ok`, every `rule` with its file, digest and fingerprint, every `problem`, and every `test` with its result:
 
 ```json
 {
-  "policies": ["runaway", "shipment_eligibility"],
-  "revisions_checked": 3,
-  "fixtures_passed": 16,
-  "fixtures_failed": 0,
-  "typecheck": "luau-analyze (.tools/luau-0.748/luau-analyze)",
-  "findings": []
+  "ok": false,
+  "rules": [
+    { "name": "free_shipping", "file": "rules/free_shipping.luau", "digest": "sha256:f7c9611f...", "fingerprint": "ef6a9cd84918712d" }
+  ],
+  "problems": [],
+  "tests": [
+    { "file": "rules/free_shipping.test.luau", "name": "US orders ship free from $50", "passed": false, "failure": { "line": 5, "message": "expected { free = true }\n     got { free = false }" } }
+  ]
 }
 ```
 
-Each finding has `severity` (`error` or `warning`), `stage`, `policy`, `revision`, `path`, `line` and `message`.
+## `bree run <rule>`
 
-## bree gen
-
-Regenerate the `types.luau` module of every contract.
-
-| Option | |
-| --- | --- |
-| `--check` | Write nothing. List the stale files and exit with 1 if there are any |
-
-## bree bindings
-
-Generate typed Rust or Go bindings for one contract.
-
-| Option | |
-| --- | --- |
-| `--policy <name>` | Required. The policy whose contract to generate |
-| `--lang rust\|go` | Required |
-| `--contract <version>` | Default: the newest contract version |
-| `--package <name>` | The Go package name. Default `contract` |
-| `--out <file>` | Write to this file instead of standard output |
-| `--check` | With `--out`: write nothing, and exit with 1 if the file is out of date |
-
-```bash
-bree bindings --policy shipment_eligibility --lang rust --out src/shipment_eligibility.rs
-bree bindings --policy shipment_eligibility --lang go --package shipment --out shipment/contract.go
-```
-
-## bree run
-
-Evaluate a policy once and print the result as JSON.
-
-| Option | |
-| --- | --- |
-| `<policy>` | The policy to evaluate |
-| `--input <file>` | Input JSON file, or `-` for standard input. Default `-` |
-| `--revision <id>` | Evaluate this revision instead of the active one |
-| `--contract-version <n>` | Fail with `contract_mismatch` unless the revision implements this version |
-
-Exits with 0 and prints `{ policy, contract_version, revision, revision_digest, output }` when the policy made a decision. Exits with 2 and prints `{ "error": { code, message, violations } }` when evaluation failed. Exit status 1 means `bree` itself could not run, such as when the policy directory does not load.
+Evaluates a rule once and prints the decision. The input is read from standard input, or from a file with `--input`:
 
 ```console
-$ echo '{"mode":"spin"}' | bree run runaway
+$ echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
 {
-  "error": {
-    "code": "execution_limit_exceeded",
-    "message": "the policy ran past its limit of 100000 steps"
+  "rule": "free_shipping",
+  "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
+  "output": {
+    "free": true
   }
 }
-$ echo $?
-2
 ```
 
-## bree activate
-
-Make a revision the active one, after checking it.
-
-| Option | |
+| Exit | |
 | --- | --- |
-| `<policy> <revision>` | The policy and the revision to activate |
-| `--allow-contract-change` | Allow a revision that implements a different contract version than the active one |
-| `--luau-analyze <path>`, `--skip-typecheck` | As for `bree check` |
+| 0 | a decision |
+| 2 | no decision: the [error](runtime.md#errors) is printed as JSON on standard output |
+| 1 | the rules did not load, or the input could not be read |
 
-The revision must pass `bree check` (contract, types and fixtures), or nothing changes. See [Revisions](revisions.md).
+## `bree serve`
 
-## bree serve
+Serves the [HTTP API](http-api.md), and picks up changes to the rules as they pass their checks:
 
-Serve the [HTTP API](http-api.md).
-
-| Option | |
-| --- | --- |
-| `--addr <host:port>` | Default `127.0.0.1:7171`, or `BREE_ADDR` |
-| `--reload-interval-ms <ms>` | How often to look for policy changes. Default 1000; `0` loads once |
-
-## bree policies
-
-Print every loaded policy as JSON: its active revision and digest, its contract version, and the revisions and contract versions it has.
+```console
+$ bree serve --addr 127.0.0.1:7171 --reload-ms 1000
+bree 0.1.0 serving 1 rule from rules on http://127.0.0.1:7171
+```

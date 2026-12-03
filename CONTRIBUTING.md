@@ -2,55 +2,63 @@
 
 ## Setup
 
-Requires Rust 1.99+, a C++ compiler (for the embedded Luau VM), and `bash`, `curl` and `unzip`.
+Requires Rust 1.99+ and a C++ compiler. The Luau VM (through `mlua`) and the Luau type checker (the `luau-analysis` crates) build from source, so there is nothing else to install.
 
 ```bash
 cargo build --workspace
-export BREE_LUAU_ANALYZE="$(bash scripts/install-luau.sh)"
+cargo test --workspace
 ```
-
-The install script downloads Luau 0.748, the release Bree is pinned to, into `.tools/` and checks it against the checksums in the script. To move to a new Luau release, update `VERSION` and the three checksums in `scripts/install-luau.sh` together with `LUAU_VERSION` in `crates/bree/src/check.rs`, and the `mlua` version in `Cargo.toml` if its bundled Luau changes.
 
 ## Layout
 
 | Path | |
 | --- | --- |
-| `crates/bree` | The engine: contracts, loading, checking, code generation and the sandboxed runtime |
+| `crates/bree-core` | The engine: loading, type checking, tests, types, code generation and the sandboxed runtime |
+| `crates/bree` | The crate applications depend on: `bree-core` plus the `rules!` macro |
+| `crates/bree-macros` | `bree::rules!` |
 | `crates/bree-cli` | The `bree` command |
 | `crates/bree-server` | The HTTP API behind `bree serve` |
 | `crates/bree-laravel` | The Laravel Rust service provider |
-| `policies/` | `shipment_eligibility`, and `runaway`, which proves the limits work |
-| `examples/laravel-rust` | A Laravel Rust application that evaluates in-process |
-| `examples/getting-started` | The policy built in the getting-started guide |
-| `examples/typed-but-wrong` | A policy that type checks and fails a fixture, on purpose |
+| `crates/bree-ffi` | A C ABI over the engine, built as `libbree.a` for [bree-go](https://github.com/breeso/bree-go) |
+| `examples/laravel-rust` | A Laravel Rust application with the `shipment_eligibility` rule |
+| `examples/typed-but-wrong` | A rule that type checks and fails a test, on purpose; outside the workspace |
 
-Everything that evaluates a policy goes through `bree::Engine`. Keep it that way: a second evaluator would let the CLI, the integrations and the HTTP API drift apart.
+Everything that evaluates a rule goes through `bree_core::Engine`: the macro's checks, the CLI, the server, Laravel Rust and, through `bree-ffi`, Go. Keep it that way: a second evaluator would let them drift apart.
 
 ## Before you push
 
 CI runs these on every push and pull request (`.github/workflows/ci.yml`):
 
 ```bash
+cargo fmt --all --check
 cargo build --workspace --locked
-target/debug/bree check
-target/debug/bree --policies examples/getting-started/policies check
-target/debug/bree gen --check
-target/debug/bree bindings --policy shipment_eligibility --lang rust --out examples/laravel-rust/src/shipment_eligibility.rs --check
+target/debug/bree --rules examples/laravel-rust/rules check
+target/debug/bree --rules crates/bree/tests/rules check
 cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+bash scripts/typed-but-wrong.sh
 ```
 
-The tests include three conformance suites that run every fixture through a different entry point: the Rust API (`crates/bree/tests/conformance.rs`), `bree run` (`crates/bree-cli/tests/conformance.rs`), and the generated bindings in the Laravel Rust example (`examples/laravel-rust/tests/typed.rs`). A change in behaviour shows up in all three.
+`scripts/typed-but-wrong.sh` builds `examples/typed-but-wrong` and passes only if the build fails with the expected test failure: it is the proof that a wrong rule does not compile.
 
-## Changing policies or contracts
+## Changing the C ABI
 
-- After editing a contract, run `bree gen` and regenerate any bindings, and commit the generated files.
-- Never edit a revision that has been active. Add a new one; see [Revisions](docs/revisions.md).
-- Give every new rule a fixture, including its boundary (exactly at a limit, and one over).
+`crates/bree-ffi/include/bree.h` is the contract with bree-go, which keeps a copy in `include/bree.h`. When you change a function in `crates/bree-ffi/src/lib.rs`, update the header, the tests in `crates/bree-ffi/tests/ffi.rs`, and the copy in bree-go. `scripts/libbree.sh` builds the library cgo links:
+
+```bash
+export CGO_LDFLAGS="-L$(bash scripts/libbree.sh)"
+```
+
+It needs `objcopy` and builds for Linux only, for now.
+
+## Changing the example rules
+
+bree-go's tests and Laravel Go example use copies of `examples/laravel-rust/rules/shipment_eligibility*.luau`, and its CI fails when they differ. Change them in both repositories together.
 
 ## Docs
 
-The docs in `docs/` quote real commands and real output. When a change alters what a command prints, update the docs that quote it. `examples/laravel-rust/tests/docs_rust_api.rs` compiles the example in `docs/rust.md`, so keep the two in step.
+The docs in `docs/` quote real commands and real output. When a change alters what a command prints or an error says, update the docs that quote it. Run the [actuallyreadme](https://github.com/mpge/actuallyreadme) checker on `README.md` and `docs/` before you push docs changes.
 
 ## Performance
 
-`cargo run --release -p bree --example latency -- policies` prints the time per evaluation. Run it before and after a change to the runtime.
+`cargo run --release -p bree --example latency` prints the time per evaluation, with and without background reloads. Run it before and after a change to the runtime, and update [The runtime](docs/runtime.md#cost) if the numbers move.

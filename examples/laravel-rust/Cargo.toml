@@ -1,6 +1,6 @@
 [package]
 name = "bree-example-laravel-rust"
-description = "A Laravel Rust application that evaluates the shipment_eligibility policy in-process."
+description = "A Laravel Rust application that evaluates the shipment_eligibility rule in-process."
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"

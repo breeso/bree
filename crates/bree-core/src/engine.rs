@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,10 @@ pub struct RuleSummary {
 #[derive(Debug, Clone)]
 enum Source {
     Dir(PathBuf),
-    Embedded { root: &'static str, sources: &'static [(&'static str, &'static str)] },
+    Embedded {
+        root: &'static str,
+        sources: &'static [(&'static str, &'static str)],
+    },
 }
 
 impl Source {
@@ -75,13 +78,41 @@ impl Source {
     }
 }
 
+/// What a reload did, for [`Builder::on_reload`].
+#[derive(Debug)]
+pub enum ReloadEvent<'a> {
+    /// New rules are serving. `changed` lists the rules that were added or
+    /// whose source changed; `removed` the rules that are gone.
+    Loaded {
+        changed: Vec<RuleSummary>,
+        removed: Vec<String>,
+    },
+    /// The change was refused; the previous rules keep serving.
+    Refused(&'a LoadError),
+}
+
+type Hook = Arc<dyn Fn(&ReloadEvent<'_>) + Send + Sync>;
+
 /// Configures and loads an [`Engine`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Builder {
     source: Option<Source>,
     limits: Limits,
     reload: Option<Duration>,
     expected: Vec<RuleSpec>,
+    on_reload: Option<Hook>,
+}
+
+impl std::fmt::Debug for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("source", &self.source)
+            .field("limits", &self.limits)
+            .field("reload", &self.reload)
+            .field("expected", &self.expected)
+            .field("on_reload", &self.on_reload.is_some())
+            .finish()
+    }
 }
 
 impl Builder {
@@ -98,7 +129,10 @@ impl Builder {
     /// and on every reload.
     pub fn bundle(mut self, bundle: &'static Bundle) -> Self {
         if self.source.is_none() {
-            self.source = Some(Source::Embedded { root: bundle.root, sources: bundle.sources });
+            self.source = Some(Source::Embedded {
+                root: bundle.root,
+                sources: bundle.sources,
+            });
         }
         self.expected = bundle.rules.to_vec();
         self
@@ -118,21 +152,42 @@ impl Builder {
         self
     }
 
+    /// Called after every reload that loads new rules or refuses a change,
+    /// whether from the background thread or [`Engine::reload`]. Use it to
+    /// log what happened: a refused change otherwise goes unnoticed while
+    /// the previous rules keep serving.
+    pub fn on_reload(mut self, hook: impl Fn(&ReloadEvent<'_>) + Send + Sync + 'static) -> Self {
+        self.on_reload = Some(Arc::new(hook));
+        self
+    }
+
     /// Load the rules, type check them and run their tests. Fails with
     /// every problem found.
     pub fn build(self) -> Result<Engine, LoadError> {
-        let source = self.source.unwrap_or_else(|| Source::Dir(PathBuf::from("rules")));
+        let source = self
+            .source
+            .unwrap_or_else(|| Source::Dir(PathBuf::from("rules")));
         let inner = Inner {
             snapshot: RwLock::new(Arc::new(load(&source, self.limits, &self.expected)?)),
             source,
             limits: self.limits,
             expected: self.expected,
             last_reload_error: Mutex::new(None),
+            tried: Mutex::new(None),
+            on_reload: self.on_reload,
         };
         let inner = Arc::new(inner);
         if let (Some(interval), Source::Dir(_)) = (self.reload, &inner.source) {
-            watch(Arc::downgrade(&inner), interval.max(Duration::from_millis(10)))
-                .map_err(|e| LoadError(vec![Problem::new(inner.source.root(), format!("could not start the reload thread: {e}"))]))?;
+            watch(
+                Arc::downgrade(&inner),
+                interval.max(Duration::from_millis(10)),
+            )
+            .map_err(|e| {
+                LoadError(vec![Problem::new(
+                    inner.source.root(),
+                    format!("could not start the reload thread: {e}"),
+                )])
+            })?;
         }
         Ok(Engine { inner })
     }
@@ -147,7 +202,10 @@ pub struct Engine {
 
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Engine").field("source", &self.inner.source).field("rules", &self.rules()).finish()
+        f.debug_struct("Engine")
+            .field("source", &self.inner.source)
+            .field("rules", &self.rules())
+            .finish()
     }
 }
 
@@ -162,11 +220,21 @@ struct Inner {
     expected: Vec<RuleSpec>,
     snapshot: RwLock<Arc<Snapshot>>,
     last_reload_error: Mutex<Option<String>>,
+    /// The stamp of the last refused change, so the reload thread does not
+    /// check and test the same broken files again every interval.
+    tried: Mutex<Option<u64>>,
+    on_reload: Option<Hook>,
 }
 
 impl Engine {
     pub fn builder() -> Builder {
-        Builder { source: None, limits: Limits::default(), reload: None, expected: Vec::new() }
+        Builder {
+            source: None,
+            limits: Limits::default(),
+            reload: None,
+            expected: Vec::new(),
+            on_reload: None,
+        }
     }
 
     /// Load a rules directory once.
@@ -181,7 +249,8 @@ impl Engine {
 
     /// Evaluate a rule with the types `bree::rules!` generated for it.
     pub fn decide<R: Rule>(&self, input: &R::Input) -> Result<Decision<R::Output>, EvalError> {
-        let input = serde_json::to_value(input).map_err(|e| EvalError::new(ErrorCode::InvalidInput, e.to_string()))?;
+        let input = serde_json::to_value(input)
+            .map_err(|e| EvalError::new(ErrorCode::InvalidInput, e.to_string()))?;
         self.decide_value::<R>(input)
     }
 
@@ -189,30 +258,49 @@ impl Engine {
     /// body. The input is checked against the rule's `Input` type; the output
     /// is typed.
     pub fn decide_value<R: Rule>(&self, input: Json) -> Result<Decision<R::Output>, EvalError> {
+        let decision = self.evaluate_expecting(R::NAME, Some(R::FINGERPRINT), &input)?;
+        let output = serde_json::from_value(decision.output)
+            .map_err(|e| EvalError::new(ErrorCode::InvalidOutput, e.to_string()))?;
+        Ok(Decision {
+            rule: decision.rule,
+            digest: decision.digest,
+            output,
+        })
+    }
+
+    /// Evaluate a rule by name, refusing with `types_mismatch` unless its
+    /// types have the given fingerprint. For callers with generated types in
+    /// other languages.
+    pub fn evaluate_expecting(
+        &self,
+        rule: &str,
+        fingerprint: Option<&str>,
+        input: &Json,
+    ) -> Result<Decision<Json>, EvalError> {
         let snapshot = self.inner.current();
-        let rule = find(&snapshot, R::NAME)?;
-        if rule.fingerprint != R::FINGERPRINT {
+        let info = find(&snapshot, rule)?;
+        if let Some(expected) = fingerprint
+            && info.fingerprint != expected
+        {
             return Err(EvalError::new(
                 ErrorCode::TypesMismatch,
                 format!(
-                    "this application was built against the types of {} with fingerprint {}, but the loaded rule has {}; rebuild the application",
-                    R::NAME,
-                    R::FINGERPRINT,
-                    rule.fingerprint
+                    "the caller was built against the types of {rule} with fingerprint {expected}, but the loaded rule has {}; regenerate and rebuild the caller",
+                    info.fingerprint
                 ),
             ));
         }
-        let output = runtime::evaluate(&snapshot.rules, &rule, self.inner.limits, &input)?;
-        let output = serde_json::from_value(output).map_err(|e| EvalError::new(ErrorCode::InvalidOutput, e.to_string()))?;
-        Ok(Decision { rule: rule.name.clone(), digest: rule.digest.clone(), output })
+        let output = runtime::evaluate(&snapshot.rules, &info, self.inner.limits, input)?;
+        Ok(Decision {
+            rule: info.name.clone(),
+            digest: info.digest.clone(),
+            output,
+        })
     }
 
     /// Evaluate any rule by name, with JSON in and out.
     pub fn evaluate(&self, rule: &str, input: &Json) -> Result<Decision<Json>, EvalError> {
-        let snapshot = self.inner.current();
-        let info = find(&snapshot, rule)?;
-        let output = runtime::evaluate(&snapshot.rules, &info, self.inner.limits, input)?;
-        Ok(Decision { rule: info.name.clone(), digest: info.digest.clone(), output })
+        self.evaluate_expecting(rule, None, input)
     }
 
     /// The loaded rules, by name.
@@ -222,7 +310,11 @@ impl Engine {
             .rules
             .rules
             .values()
-            .map(|r| RuleSummary { name: r.name.clone(), digest: r.digest.clone(), fingerprint: r.fingerprint.clone() })
+            .map(|r| RuleSummary {
+                name: r.name.clone(),
+                digest: r.digest.clone(),
+                fingerprint: r.fingerprint.clone(),
+            })
             .collect()
     }
 
@@ -234,12 +326,16 @@ impl Engine {
     /// Look for changes now. Returns `Ok(true)` when new rules were loaded.
     /// On failure the current rules stay in place.
     pub fn reload(&self) -> Result<bool, LoadError> {
-        self.inner.reload()
+        self.inner.reload(false)
     }
 
     /// Why the most recent reload was refused, until one succeeds.
     pub fn last_reload_error(&self) -> Option<String> {
-        self.inner.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.inner
+            .last_reload_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn limits(&self) -> Limits {
@@ -248,7 +344,10 @@ impl Engine {
 }
 
 fn find(snapshot: &Snapshot, name: &str) -> Result<Arc<RuleInfo>, EvalError> {
-    snapshot.rules.rule(name).ok_or_else(|| EvalError::new(ErrorCode::RuleNotFound, format!("no rule named {name}")))
+    snapshot
+        .rules
+        .rule(name)
+        .ok_or_else(|| EvalError::new(ErrorCode::RuleNotFound, format!("no rule named {name}")))
 }
 
 fn load(source: &Source, limits: Limits, expected: &[RuleSpec]) -> Result<Snapshot, LoadError> {
@@ -259,7 +358,13 @@ fn load(source: &Source, limits: Limits, expected: &[RuleSpec]) -> Result<Snapsh
             let files = crate::rules::read_dir(dir).map_err(|p| LoadError::under(&root, p))?;
             (files, stamp)
         }
-        Source::Embedded { sources, .. } => (sources.iter().map(|(p, s)| (p.to_string(), s.replace("\r\n", "\n"))).collect(), 0),
+        Source::Embedded { sources, .. } => (
+            sources
+                .iter()
+                .map(|(p, s)| (p.to_string(), s.replace("\r\n", "\n")))
+                .collect(),
+            0,
+        ),
     };
     let report = check_files(files, limits);
     let rules = report.into_result(&root)?;
@@ -288,42 +393,96 @@ fn load(source: &Source, limits: Limits, expected: &[RuleSpec]) -> Result<Snapsh
 
 impl Inner {
     fn current(&self) -> Arc<Snapshot> {
-        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    fn reload(&self) -> Result<bool, LoadError> {
-        let Source::Dir(dir) = &self.source else { return Ok(false) };
-        if stamp(dir) == self.current().stamp {
+    /// `background` skips a change that was already refused, so a broken
+    /// file is checked once rather than every interval; [`Engine::reload`]
+    /// always tries again.
+    fn reload(&self, background: bool) -> Result<bool, LoadError> {
+        let Source::Dir(dir) = &self.source else {
+            return Ok(false);
+        };
+        let now = stamp(dir);
+        let previous = self.current();
+        if now == previous.stamp {
+            return Ok(false);
+        }
+        if background && *self.tried.lock().unwrap_or_else(|e| e.into_inner()) == Some(now) {
             return Ok(false);
         }
         match load(&self.source, self.limits, &self.expected) {
             Ok(snapshot) => {
+                let event = changes(&previous.rules, &snapshot.rules);
                 *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snapshot);
-                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self
+                    .last_reload_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                *self.tried.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(hook) = &self.on_reload {
+                    hook(&event);
+                }
                 Ok(true)
             }
             Err(error) => {
-                *self.last_reload_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
+                *self
+                    .last_reload_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
+                *self.tried.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+                if let Some(hook) = &self.on_reload {
+                    hook(&ReloadEvent::Refused(&error));
+                }
                 Err(error)
             }
         }
     }
 }
 
+fn changes(before: &RuleSet, after: &RuleSet) -> ReloadEvent<'static> {
+    let changed = after
+        .rules
+        .values()
+        .filter(|r| {
+            before
+                .rules
+                .get(&r.name)
+                .is_none_or(|old| old.digest != r.digest)
+        })
+        .map(|r| RuleSummary {
+            name: r.name.clone(),
+            digest: r.digest.clone(),
+            fingerprint: r.fingerprint.clone(),
+        })
+        .collect();
+    let removed = before
+        .rules
+        .keys()
+        .filter(|name| !after.rules.contains_key(*name))
+        .cloned()
+        .collect();
+    ReloadEvent::Loaded { changed, removed }
+}
+
 /// Check for changes every `interval` until the engine is dropped.
 fn watch(inner: Weak<Inner>, interval: Duration) -> std::io::Result<()> {
-    std::thread::Builder::new().name("bree-reload".into()).spawn(move || {
-        loop {
-            std::thread::sleep(interval);
-            let Some(inner) = inner.upgrade() else { break };
-            let _ = inner.reload();
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("bree-reload".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(interval);
+                let Some(inner) = inner.upgrade() else { break };
+                let _ = inner.reload(true);
+            }
+        })?;
     Ok(())
 }
 
-/// A cheap summary of every file under the directory (paths, sizes and
-/// modification times), to notice changes without reading contents.
+/// A hash of every path and file under the directory, to notice changes.
 fn stamp(root: &Path) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     walk(root, &mut hasher);
@@ -331,17 +490,23 @@ fn stamp(root: &Path) -> u64 {
 }
 
 fn walk(dir: &Path, hasher: &mut impl Hasher) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
         path.hash(hasher);
         if meta.is_dir() {
             walk(&path, hasher);
         } else {
-            meta.len().hash(hasher);
-            meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(hasher);
+            // Contents, not modification times: an edit within the same
+            // timestamp tick, or a checkout that restores old times, still
+            // counts. Rules directories are small, so this is cheap.
+            std::fs::read(&path).ok().hash(hasher);
         }
     }
 }
@@ -354,12 +519,17 @@ impl CheckReport {
             .tests
             .iter()
             .filter_map(|t| {
-                t.failure.as_ref().map(|f| Problem::at(&t.file, f.line, format!("test \"{}\" failed: {}", t.name, f.message)))
+                t.failure
+                    .as_ref()
+                    .map(|f| Problem::at(&t.file, f.line, t.summary()))
             })
             .collect();
         match self.rules {
             Some(rules) if self.problems.is_empty() && failed.is_empty() => Ok(rules),
-            _ => Err(LoadError::under(root, self.problems.into_iter().chain(failed).collect())),
+            _ => Err(LoadError::under(
+                root,
+                self.problems.into_iter().chain(failed).collect(),
+            )),
         }
     }
 }

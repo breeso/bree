@@ -1,6 +1,6 @@
 [package]
 name = "bree-laravel"
-description = "Bree for Laravel Rust: a service provider that evaluates policies in-process."
+description = "Bree for Laravel Rust: a service provider that evaluates Luau business rules in-process."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+tracing = "0.1"
 bree.workspace = true
 laravel-rust = { version = "0.1.4", default-features = false }
 serde.workspace = true

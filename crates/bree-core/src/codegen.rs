@@ -11,13 +11,20 @@ use crate::types::{RuleTypes, Ty};
 /// `service_limits` -> `ServiceLimits`.
 pub fn pascal(s: &str) -> String {
     let mut out = String::new();
-    for part in s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()) {
+    for part in s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+    {
         // An all-caps word is an acronym: `CA` -> `Ca`, `USD` -> `Usd`.
         let rest_lower = part.chars().all(|c| !c.is_ascii_lowercase());
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
             out.push(first.to_ascii_uppercase());
-            if rest_lower { out.push_str(&chars.as_str().to_ascii_lowercase()) } else { out.push_str(chars.as_str()) }
+            if rest_lower {
+                out.push_str(&chars.as_str().to_ascii_lowercase())
+            } else {
+                out.push_str(chars.as_str())
+            }
         }
     }
     if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -72,10 +79,11 @@ fn singular(name: &str) -> String {
 }
 
 const RUST_KEYWORDS: &[&str] = &[
-    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
-    "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
-    "where", "while", "async", "await", "dyn", "gen", "try", "abstract", "become", "box", "do", "final", "macro", "override",
-    "priv", "typeof", "unsized", "virtual", "yield",
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+    "async", "await", "dyn", "gen", "try", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "typeof", "unsized", "virtual", "yield",
 ];
 
 fn rust_ident(name: &str) -> String {
@@ -91,8 +99,16 @@ fn rust_ident(name: &str) -> String {
 /// A type definition in generated code.
 #[derive(Debug, Clone)]
 enum Def {
-    Struct { name: String, doc: Option<String>, fields: Vec<DefField> },
-    Enum { name: String, doc: Option<String>, values: Vec<String> },
+    Struct {
+        name: String,
+        doc: Option<String>,
+        fields: Vec<DefField>,
+    },
+    Enum {
+        name: String,
+        doc: Option<String>,
+        values: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -112,7 +128,10 @@ struct Defs {
 
 impl Defs {
     fn build(types: &RuleTypes) -> Defs {
-        let mut d = Defs { defs: Vec::new(), taken: types.named.keys().cloned().collect() };
+        let mut d = Defs {
+            defs: Vec::new(),
+            taken: types.named.keys().cloned().collect(),
+        };
         for name in &types.order {
             let named = &types.named[name];
             d.define(name, named.doc.clone(), &named.ty);
@@ -124,17 +143,29 @@ impl Defs {
         match ty {
             Ty::Object(fields) => {
                 let index = self.defs.len();
-                self.defs.push(Def::Struct { name: name.to_string(), doc, fields: Vec::new() });
+                self.defs.push(Def::Struct {
+                    name: name.to_string(),
+                    doc,
+                    fields: Vec::new(),
+                });
                 let mut out = Vec::new();
                 for f in fields {
                     let ty = self.name_inline(name, &f.name, &f.ty);
-                    out.push(DefField { name: f.name.clone(), ty, doc: f.doc.clone() });
+                    out.push(DefField {
+                        name: f.name.clone(),
+                        ty,
+                        doc: f.doc.clone(),
+                    });
                 }
                 if let Def::Struct { fields, .. } = &mut self.defs[index] {
                     *fields = out;
                 }
             }
-            Ty::Literals(values) => self.defs.push(Def::Enum { name: name.to_string(), doc, values: values.clone() }),
+            Ty::Literals(values) => self.defs.push(Def::Enum {
+                name: name.to_string(),
+                doc,
+                values: values.clone(),
+            }),
             _ => {}
         }
     }
@@ -178,7 +209,11 @@ impl Defs {
                 };
                 Ty::Array(Box::new(item))
             }
-            Ty::Map(inner) => Ty::Map(Box::new(self.name_inline(parent, &format!("{field}_value"), inner))),
+            Ty::Map(inner) => Ty::Map(Box::new(self.name_inline(
+                parent,
+                &format!("{field}_value"),
+                inner,
+            ))),
             other => other.clone(),
         }
     }
@@ -193,7 +228,10 @@ fn rust_type(ty: &Ty, own: &str) -> String {
         Ty::Literals(_) | Ty::Object(_) => "::bree::serde_json::Value".into(),
         Ty::Optional(inner) => format!("::core::option::Option<{}>", rust_type(inner, own)),
         Ty::Array(inner) => format!("::std::vec::Vec<{}>", rust_type(inner, "")),
-        Ty::Map(inner) => format!("::std::collections::BTreeMap<::std::string::String, {}>", rust_type(inner, "")),
+        Ty::Map(inner) => format!(
+            "::std::collections::BTreeMap<::std::string::String, {}>",
+            rust_type(inner, "")
+        ),
         Ty::Named(n) if n == own => format!("::std::boxed::Box<{n}>"),
         Ty::Named(n) => n.clone(),
     }
@@ -218,8 +256,14 @@ fn rust_rule(rule: &RuleInfo, indent: &str, out: &mut String) -> Result<(), Stri
         match def {
             Def::Struct { name, doc, fields } => {
                 rust_doc(out, indent, doc);
-                let _ = writeln!(out, "{indent}#[derive(Debug, Clone, PartialEq, ::bree::serde::Serialize, ::bree::serde::Deserialize)]");
-                let _ = writeln!(out, "{indent}#[serde(crate = \"::bree::serde\", deny_unknown_fields)]");
+                let _ = writeln!(
+                    out,
+                    "{indent}#[derive(Debug, Clone, PartialEq, ::bree::serde::Serialize, ::bree::serde::Deserialize)]"
+                );
+                let _ = writeln!(
+                    out,
+                    "{indent}#[serde(crate = \"::bree::serde\", deny_unknown_fields)]"
+                );
                 let _ = writeln!(out, "{indent}pub struct {name} {{");
                 let mut used = BTreeSet::new();
                 for f in fields {
@@ -232,9 +276,17 @@ fn rust_rule(rule: &RuleInfo, indent: &str, out: &mut String) -> Result<(), Stri
                         let _ = writeln!(out, "{indent}    #[serde(rename = {:?})]", f.name);
                     }
                     if matches!(f.ty, Ty::Optional(_)) {
-                        let _ = writeln!(out, "{indent}    #[serde(default, skip_serializing_if = \"::core::option::Option::is_none\")]");
+                        let _ = writeln!(
+                            out,
+                            "{indent}    #[serde(default, skip_serializing_if = \"::core::option::Option::is_none\")]"
+                        );
                     }
-                    let _ = writeln!(out, "{indent}    pub {}: {},", rust_ident(&ident), rust_type(&f.ty, name));
+                    let _ = writeln!(
+                        out,
+                        "{indent}    pub {}: {},",
+                        rust_ident(&ident),
+                        rust_type(&f.ty, name)
+                    );
                 }
                 let _ = writeln!(out, "{indent}}}\n");
             }
@@ -250,32 +302,62 @@ fn rust_rule(rule: &RuleInfo, indent: &str, out: &mut String) -> Result<(), Stri
                 for v in values {
                     let variant = rust_variant(v);
                     if !variants.insert(variant.clone()) {
-                        return Err(format!("the values of {name} map to the same Rust name {variant}; rename one of them"));
+                        return Err(format!(
+                            "the values of {name} map to the same Rust name {variant}; rename one of them"
+                        ));
                     }
                     let _ = writeln!(out, "{indent}    #[serde(rename = {v:?})]");
                     let _ = writeln!(out, "{indent}    {variant},");
                 }
                 let _ = writeln!(out, "{indent}}}\n");
                 let _ = writeln!(out, "{indent}impl {name} {{");
-                let _ = writeln!(out, "{indent}    /// The value as it appears in Luau and JSON.");
-                let _ = writeln!(out, "{indent}    pub const fn as_str(&self) -> &'static str {{");
+                let _ = writeln!(
+                    out,
+                    "{indent}    /// The value as it appears in Luau and JSON."
+                );
+                let _ = writeln!(
+                    out,
+                    "{indent}    pub const fn as_str(&self) -> &'static str {{"
+                );
                 let _ = writeln!(out, "{indent}        match self {{");
                 for v in values {
-                    let _ = writeln!(out, "{indent}            {name}::{} => {v:?},", rust_variant(v));
+                    let _ = writeln!(
+                        out,
+                        "{indent}            {name}::{} => {v:?},",
+                        rust_variant(v)
+                    );
                 }
                 let _ = writeln!(out, "{indent}        }}\n{indent}    }}\n{indent}}}\n");
                 let _ = writeln!(out, "{indent}impl ::core::fmt::Display for {name} {{");
-                let _ = writeln!(out, "{indent}    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{");
-                let _ = writeln!(out, "{indent}        f.write_str(self.as_str())\n{indent}    }}\n{indent}}}\n");
+                let _ = writeln!(
+                    out,
+                    "{indent}    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{indent}        f.write_str(self.as_str())\n{indent}    }}\n{indent}}}\n"
+                );
             }
         }
     }
-    let _ = writeln!(out, "{indent}/// `{}`, for [`Engine::decide`](::bree::Engine::decide).", rule.name);
+    let _ = writeln!(
+        out,
+        "{indent}/// `{}`, for [`Engine::decide`](::bree::Engine::decide).",
+        rule.name
+    );
     let _ = writeln!(out, "{indent}#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
     let _ = writeln!(out, "{indent}pub struct Rule;\n");
     let _ = writeln!(out, "{indent}impl ::bree::Rule for Rule {{");
-    let _ = writeln!(out, "{indent}    const NAME: &'static str = {:?};", rule.name);
-    let _ = writeln!(out, "{indent}    const FINGERPRINT: &'static str = {:?};", rule.fingerprint);
+    let _ = writeln!(
+        out,
+        "{indent}    const NAME: &'static str = {:?};",
+        rule.name
+    );
+    let _ = writeln!(
+        out,
+        "{indent}    const FINGERPRINT: &'static str = {:?};",
+        rule.fingerprint
+    );
     let _ = writeln!(out, "{indent}    type Input = Input;");
     let _ = writeln!(out, "{indent}    type Output = Output;");
     let _ = writeln!(out, "{indent}}}\n");
@@ -320,14 +402,21 @@ pub fn rust(rules: &RuleSet, root: &str, embed: Embed<'_>) -> Result<String, Vec
     let mut problems = Vec::new();
     emit(&tree, "", &mut out, &mut problems, root);
 
-    let _ = writeln!(out, "/// The rule sources compiled into this application, and the types each was built with.");
+    let _ = writeln!(
+        out,
+        "/// The rule sources compiled into this application, and the types each was built with."
+    );
     let _ = writeln!(out, "pub static RULES: ::bree::Bundle = ::bree::Bundle {{");
     let _ = writeln!(out, "    root: {root:?},");
     let _ = writeln!(out, "    sources: &[");
     for (path, source) in rules.files.iter() {
         match embed {
             Embed::Include(dir) => {
-                let _ = writeln!(out, "        ({path:?}, ::core::include_str!({:?})),", format!("{dir}/{path}"));
+                let _ = writeln!(
+                    out,
+                    "        ({path:?}, ::core::include_str!({:?})),",
+                    format!("{dir}/{path}")
+                );
             }
             Embed::Inline => {
                 let _ = writeln!(out, "        ({path:?}, {source:?}),");
@@ -337,25 +426,37 @@ pub fn rust(rules: &RuleSet, root: &str, embed: Embed<'_>) -> Result<String, Vec
     let _ = writeln!(out, "    ],");
     let _ = writeln!(out, "    rules: &[");
     for rule in rules.rules.values() {
-        let _ = writeln!(out, "        ::bree::RuleSpec {{ name: {:?}, fingerprint: {:?} }},", rule.name, rule.fingerprint);
+        let _ = writeln!(
+            out,
+            "        ::bree::RuleSpec {{ name: {:?}, fingerprint: {:?} }},",
+            rule.name, rule.fingerprint
+        );
     }
     let _ = writeln!(out, "    ],");
     let _ = writeln!(out, "}};");
-    if problems.is_empty() { Ok(out) } else { Err(problems) }
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(problems)
+    }
 }
 
 fn emit(node: &Tree, indent: &str, out: &mut String, problems: &mut Vec<Problem>, root: &str) {
     for (name, child) in &node.children {
         if let Some(rule) = &child.rule {
-            let doc = rule.doc.clone().or_else(|| Some(format!("The `{}` rule.", rule.name)));
+            let doc = rule
+                .doc
+                .clone()
+                .or_else(|| Some(format!("The `{}` rule.", rule.name)));
             rust_doc(out, indent, &doc);
         }
         let _ = writeln!(out, "{indent}pub mod {} {{", rust_ident(name));
         let inner = format!("{indent}    ");
         if let Some(rule) = &child.rule
-            && let Err(e) = rust_rule(rule, &inner, out) {
-                problems.push(Problem::new(format!("{root}/{}", rule.path), e));
-            }
+            && let Err(e) = rust_rule(rule, &inner, out)
+        {
+            problems.push(Problem::new(format!("{root}/{}", rule.path), e));
+        }
         emit(child, &inner, out, problems, root);
         let _ = writeln!(out, "{indent}}}\n");
     }

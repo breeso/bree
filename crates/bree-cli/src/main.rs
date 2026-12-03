@@ -1,118 +1,49 @@
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
-use bree::check::{self, CheckOptions, CheckReport, Severity};
-use bree::{codegen, Engine, EngineOptions, Request};
-use clap::{Parser, Subcommand, ValueEnum};
+use bree::{CheckReport, Engine, Limits};
+use clap::{Parser, Subcommand};
 
-/// Bree: business rules in Luau, checked against typed contracts.
+/// Bree: business rules in Luau, type checked and tested before they run.
 #[derive(Parser)]
 #[command(name = "bree", version, about)]
 struct Cli {
-    /// The policy directory (one subdirectory per policy).
-    #[arg(long, global = true, env = "BREE_POLICIES", default_value = "policies")]
-    policies: PathBuf,
+    /// The rules directory.
+    #[arg(long, global = true, env = "BREE_RULES", default_value = "rules")]
+    rules: PathBuf,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Validate contracts, generated types, Luau types and fixtures. Exits 1 on any error.
+    /// Type check every rule, module and test, then run the tests. Exits 1 on any failure.
     Check {
-        /// Only check this policy.
-        #[arg(long)]
-        policy: Option<String>,
-        /// Only check this revision of `--policy`.
-        #[arg(long, requires = "policy")]
-        revision: Option<String>,
-        #[command(flatten)]
-        typecheck: TypecheckArgs,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Regenerate the Luau types module of every contract.
-    Gen {
-        /// Report stale files and exit 1 instead of writing them.
-        #[arg(long)]
-        check: bool,
-    },
-    /// Generate typed Rust or Go bindings for one contract.
-    Bindings {
-        /// The policy whose contract to generate bindings for.
-        #[arg(long)]
-        policy: String,
-        /// Contract version (default: the newest).
-        #[arg(long)]
-        contract: Option<u32>,
-        #[arg(long, value_enum)]
-        lang: Lang,
-        /// Go package name.
-        #[arg(long, default_value = "contract")]
-        package: String,
-        /// Write here instead of stdout.
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Exit 1 if `--out` is not up to date instead of writing it.
-        #[arg(long, requires = "out")]
-        check: bool,
-    },
-    /// Evaluate a policy once and print the decision as JSON.
+    /// Evaluate a rule once and print the decision as JSON. Exits 2 if the rule makes no decision.
     Run {
-        /// The policy to evaluate.
-        policy: String,
-        /// Input JSON file, or - for stdin.
-        #[arg(long, default_value = "-")]
-        input: String,
-        /// Evaluate this revision instead of the active one.
+        /// The rule to evaluate, such as shipment_eligibility.
+        rule: String,
+        /// A JSON file with the input. Reads standard input when left out.
         #[arg(long)]
-        revision: Option<String>,
-        /// Fail with contract_mismatch unless the revision implements this contract version.
-        #[arg(long)]
-        contract_version: Option<u32>,
+        input: Option<PathBuf>,
     },
-    /// Serve the HTTP API.
+    /// Serve the HTTP API, picking up changes to the rules as they pass their checks.
     Serve {
         #[arg(long, env = "BREE_ADDR", default_value = "127.0.0.1:7171")]
         addr: std::net::SocketAddr,
-        /// How often to look for policy changes on disk, in milliseconds (0 turns reloading off).
+        /// How often to look for changes to the rules, in milliseconds. 0 loads them once.
         #[arg(long, default_value_t = 1000)]
-        reload_interval_ms: u64,
+        reload_ms: u64,
     },
-    /// Make a revision the active one, after checking it.
-    Activate {
-        /// The policy to change.
-        policy: String,
-        /// The revision to make active.
-        revision: String,
-        /// Allow a revision that implements a different contract version.
-        #[arg(long)]
-        allow_contract_change: bool,
-        #[command(flatten)]
-        typecheck: TypecheckArgs,
-    },
-    /// List loaded policies.
-    Policies,
-}
-
-#[derive(clap::Args)]
-struct TypecheckArgs {
-    /// Path to luau-analyze (default: BREE_LUAU_ANALYZE, then PATH).
-    #[arg(long, env = "BREE_LUAU_ANALYZE")]
-    luau_analyze: Option<PathBuf>,
-    /// Skip Luau type checking (reported as a warning).
-    #[arg(long)]
-    skip_typecheck: bool,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Lang {
-    Rust,
-    Go,
+    /// Start a rules directory: an example rule, its tests, and type definitions for your editor.
+    Init,
 }
 
 fn main() -> ExitCode {
@@ -120,190 +51,282 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(code) => code,
         Err(message) => {
-            eprintln!("bree: {message}");
+            eprintln!("error: {message}");
             ExitCode::from(1)
         }
     }
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
-    let root = cli.policies;
+    let root = cli.rules;
     match cli.command {
-        Command::Check { policy, revision, typecheck, json } => {
-            let options = CheckOptions { luau_analyze: typecheck.luau_analyze, policy, revision, skip_typecheck: typecheck.skip_typecheck };
-            let report = check::check(&root, &options);
+        Command::Check { json } => {
+            let report = bree::check_dir(&root, Limits::default());
             if json {
-                println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+                print_json(&report, &root);
             } else {
-                print_report(&report);
+                print_report(&report, &root);
             }
-            Ok(if report.passed() { ExitCode::SUCCESS } else { ExitCode::from(1) })
-        }
-        Command::Gen { check } => {
-            let changed = bree::generate_types(&root, check).map_err(|e| e.to_string())?;
-            for path in &changed {
-                println!("{} {}", if check { "stale:" } else { "wrote" }, path.display().to_string().replace('\\', "/"));
-            }
-            if check && !changed.is_empty() {
-                eprintln!("generated types are out of date; run `bree gen`");
-                return Ok(ExitCode::from(1));
-            }
-            if changed.is_empty() {
-                println!("generated types are up to date");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Bindings { policy, contract, lang, package, out, check } => {
-            let version = match contract {
-                Some(v) => v,
-                None => newest_contract(&root.join(&policy))?,
-            };
-            let contract = bree::load_contract(&root, &policy, version).map_err(|e| e.to_string())?;
-            let text = match lang {
-                Lang::Rust => codegen::rust(&contract),
-                Lang::Go => codegen::go(&contract, &package),
-            }?;
-            match out {
-                None => print!("{text}"),
-                Some(path) if check => {
-                    let current = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-                    if current != text {
-                        eprintln!("{} is out of date; run `bree bindings` again", path.display());
-                        return Ok(ExitCode::from(1));
-                    }
-                    println!("{} is up to date", path.display());
-                }
-                Some(path) => {
-                    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-                    println!("wrote {}", path.display());
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Run { policy, input, revision, contract_version } => {
-            let text = if input == "-" {
-                let mut s = String::new();
-                std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
-                s
+            Ok(if report.ok() {
+                ExitCode::SUCCESS
             } else {
-                std::fs::read_to_string(&input).map_err(|e| format!("cannot read {input}: {e}"))?
-            };
-            let input: serde_json::Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    let error = bree::EvalError::new(bree::ErrorCode::InvalidRequest, format!("the input is not JSON: {e}"));
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "error": error })).map_err(|e| e.to_string())?);
-                    return Ok(ExitCode::from(2));
+                ExitCode::from(1)
+            })
+        }
+        Command::Run { rule, input } => {
+            let text = match &input {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+                None => {
+                    let mut s = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut s)
+                        .map_err(|e| format!("cannot read standard input: {e}"))?;
+                    s
                 }
             };
             let engine = Engine::open(&root).map_err(|e| e.to_string())?;
-            let request = Request { policy, input, revision, contract_version };
-            match engine.evaluate_request(&request) {
-                Ok(evaluation) => {
-                    println!("{}", serde_json::to_string_pretty(&evaluation).map_err(|e| e.to_string())?);
+            let result = serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| {
+                    bree::EvalError::new(
+                        bree::ErrorCode::InvalidRequest,
+                        format!("the input is not JSON: {e}"),
+                    )
+                })
+                .and_then(|input| engine.evaluate(&rule, &input));
+            match result {
+                Ok(decision) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&decision).unwrap_or_default()
+                    );
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(error) => {
-                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "error": error })).map_err(|e| e.to_string())?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({ "error": error }))
+                            .unwrap_or_default()
+                    );
                     Ok(ExitCode::from(2))
                 }
             }
         }
-        Command::Serve { addr, reload_interval_ms } => {
-            let options = EngineOptions { reload_interval: (reload_interval_ms > 0).then(|| Duration::from_millis(reload_interval_ms)) };
-            let engine = Arc::new(Engine::open_with(&root, options).map_err(|e| e.to_string())?);
-            for p in engine.policies() {
-                eprintln!("bree: loaded {} (revision {}, contract v{})", p.name, p.active_revision, p.contract_version);
+        Command::Serve { addr, reload_ms } => {
+            let mut builder = Engine::builder().dir(&root);
+            if reload_ms > 0 {
+                builder = builder
+                    .reload_every(Duration::from_millis(reload_ms))
+                    .on_reload(|event| match event {
+                        bree::ReloadEvent::Loaded { changed, removed } => {
+                            for rule in changed {
+                                eprintln!("loaded  {} ({})", rule.name, rule.digest);
+                            }
+                            for name in removed {
+                                eprintln!("removed {name}");
+                            }
+                        }
+                        bree::ReloadEvent::Refused(error) => {
+                            eprintln!("kept the previous rules because {error}")
+                        }
+                    });
             }
-            eprintln!("bree: serving {} on http://{addr}/v1", root.display());
+            let engine = builder.build().map_err(|e| e.to_string())?;
+            let names: Vec<String> = engine.rules().into_iter().map(|r| r.name).collect();
+            eprintln!(
+                "bree {} serving {} rule{} from {} on http://{addr}",
+                bree::VERSION,
+                names.len(),
+                plural(names.len()),
+                shown(&root)
+            );
             let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-            runtime.block_on(bree_server::serve(engine, addr)).map_err(|e| e.to_string())?;
+            runtime
+                .block_on(bree_server::serve(engine, addr))
+                .map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Activate { policy, revision, allow_contract_change, typecheck } => {
-            activate(&root, &policy, &revision, allow_contract_change, typecheck)
-        }
-        Command::Policies => {
-            let engine = Engine::open(&root).map_err(|e| e.to_string())?;
-            println!("{}", serde_json::to_string_pretty(&engine.policies()).map_err(|e| e.to_string())?);
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Init => init(&root),
     }
 }
 
-fn newest_contract(policy_dir: &Path) -> Result<u32, String> {
-    std::fs::read_dir(policy_dir.join("contracts"))
-        .map_err(|e| format!("cannot read {}: {e}", policy_dir.join("contracts").display()))?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| bree::contract::parse_version_dir(&e.file_name().to_string_lossy()))
-        .max()
-        .ok_or_else(|| format!("{} has no contracts", policy_dir.display()))
+fn shown(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
-fn activate(root: &Path, policy: &str, revision: &str, allow_contract_change: bool, typecheck: TypecheckArgs) -> Result<ExitCode, String> {
-    let mut problems = Vec::new();
-    let loaded = bree::policy::load_policy(&root.join(policy), &mut problems)
-        .ok_or_else(|| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("\n"))?;
-    let Some(target) = loaded.revisions.get(revision) else {
-        return Err(format!("policy `{policy}` has no revision `{revision}`"));
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+fn print_report(report: &CheckReport, root: &Path) {
+    let root = shown(root);
+    for p in &report.problems {
+        let p = bree::LoadError::under(&root, vec![p.clone()]).0.remove(0);
+        println!("{p}");
+    }
+    let Some(rules) = &report.rules else {
+        let n = report.problems.len();
+        println!("\n{n} problem{}", plural(n));
+        return;
     };
-    let current = loaded.active();
-    if current.id == target.id {
-        println!("{policy}: {revision} is already active");
-        return Ok(ExitCode::SUCCESS);
+
+    // Tests by file, failures first in place.
+    let mut by_file: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for t in &report.tests {
+        let entry = by_file.entry(t.file.as_str()).or_default();
+        match &t.failure {
+            None => entry.0 += 1,
+            Some(f) => {
+                entry.1 += 1;
+                let at = match f.line {
+                    Some(line) => format!("{root}/{}:{line}", t.file),
+                    None => format!("{root}/{}", t.file),
+                };
+                println!("{at}: {}", t.summary());
+            }
+        }
     }
-    if current.contract_version != target.contract_version && !allow_contract_change {
-        return Err(format!(
-            "{revision} implements contract v{} but the active revision {} implements v{}. Clients pin a contract version, \
-             so this is a breaking change: deploy clients for v{} first, then pass --allow-contract-change",
-            target.contract_version, current.id, current.contract_version, target.contract_version
-        ));
+    if report.tests.iter().any(|t| !t.passed()) {
+        println!();
     }
-    let options = CheckOptions { luau_analyze: typecheck.luau_analyze, skip_typecheck: typecheck.skip_typecheck, ..Default::default() };
-    let report = check::check_revision(root, policy, revision, &options);
-    if !report.passed() {
-        print_report(&report);
-        return Err(format!("{policy}@{revision} did not pass `bree check`; nothing was activated"));
+
+    let width = rules.rules.keys().map(|n| n.len()).max().unwrap_or(0);
+    for name in rules.rules.keys() {
+        let file = format!("{name}.test.luau");
+        let status = match by_file.get(file.as_str()) {
+            None => "no tests".to_string(),
+            Some((passed, 0)) => format!("{passed} test{} passed", plural(*passed)),
+            Some((passed, failed)) => format!("{failed} of {} tests failed", passed + failed),
+        };
+        let mark = match by_file.get(file.as_str()) {
+            Some((_, failed)) if *failed > 0 => "FAIL",
+            _ => "ok  ",
+        };
+        println!("{mark} {name:<width$}  {status}");
     }
-    bree::policy::write_active_revision(&root.join(policy), revision).map_err(|e| format!("cannot update policy.json: {e}"))?;
-    println!("{policy}: {} -> {revision} ({})", current.id, target.digest);
-    Ok(ExitCode::SUCCESS)
+    for (file, (passed, failed)) in &by_file {
+        let rule = file.trim_end_matches(".test.luau");
+        if !rules.rules.contains_key(rule) {
+            let mark = if *failed > 0 { "FAIL" } else { "ok  " };
+            println!("{mark} {file:<width$}  {passed} passed, {failed} failed");
+        }
+    }
+
+    let passed = report.tests.iter().filter(|t| t.passed()).count();
+    let failed = report.tests.len() - passed;
+    let n = rules.rules.len();
+    if failed == 0 {
+        println!(
+            "\n{n} rule{}, {passed} test{} passed",
+            plural(n),
+            plural(passed)
+        );
+    } else {
+        println!(
+            "\n{n} rule{}: {passed} test{} passed, {failed} failed",
+            plural(n),
+            plural(passed)
+        );
+    }
 }
 
-fn print_report(report: &CheckReport) {
-    for f in &report.findings {
-        let level = match f.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-        };
-        let stage = serde_json::to_value(f.stage).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        let scope = match (&f.policy, &f.revision) {
-            (Some(p), Some(r)) => format!(" {p}@{r}"),
-            (Some(p), None) => format!(" {p}"),
-            _ => String::new(),
-        };
-        let location = match (&f.path, f.line) {
-            (Some(p), Some(l)) => format!(" {p}:{l}"),
-            (Some(p), None) => format!(" {p}"),
-            _ => String::new(),
-        };
-        println!("{level}[{stage}]{scope}{location}: {}", f.message);
+fn print_json(report: &CheckReport, root: &Path) {
+    let root = shown(root);
+    let rules: Vec<serde_json::Value> = report
+        .rules
+        .iter()
+        .flat_map(|r| r.rules.values())
+        .map(|r| serde_json::json!({ "name": r.name, "file": format!("{root}/{}", r.path), "digest": r.digest, "fingerprint": r.fingerprint }))
+        .collect();
+    let problems = bree::LoadError::under(&root, report.problems.clone()).0;
+    let tests: Vec<serde_json::Value> = report
+        .tests
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "file": format!("{root}/{}", t.file),
+                "name": t.name,
+                "passed": t.passed(),
+                "failure": t.failure,
+            })
+        })
+        .collect();
+    let out = serde_json::json!({ "ok": report.ok(), "rules": rules, "problems": problems, "tests": tests });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+}
+
+const EXAMPLE_RULE: &str = r#"--!strict
+-- Whether an order ships free.
+
+export type Country = "CA" | "US"
+
+export type Input = {
+	-- The order total before tax, in cents.
+	order_total_cents: integer,
+	country: Country,
+}
+
+export type Output = {
+	free: boolean,
+}
+
+local THRESHOLD_CENTS = { CA = 7500, US = 5000 }
+
+return function(input: Input): Output
+	if input.order_total_cents < 0 then
+		invalid("order_total_cents", "must not be negative")
+	end
+	return { free = input.order_total_cents >= THRESHOLD_CENTS[input.country] }
+end
+"#;
+
+const EXAMPLE_TEST: &str = r#"--!strict
+local free_shipping = require("./free_shipping")
+
+test("US orders ship free from $50", function()
+	expect(free_shipping({ order_total_cents = 5000, country = "US" })).toEqual({ free = true })
+end)
+
+test("Canadian orders under $75 pay for shipping", function()
+	expect(free_shipping({ order_total_cents = 7499, country = "CA" }).free).toBe(false)
+end)
+
+test("a negative total is rejected", function()
+	expect(function()
+		free_shipping({ order_total_cents = -1, country = "US" })
+	end).toBeInvalid("order_total_cents")
+end)
+"#;
+
+fn init(root: &Path) -> Result<ExitCode, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", shown(root)))?;
+    let definitions = bree::check::editor_definitions();
+    let mut files: Vec<(&str, &str)> = vec![("bree.d.luau", definitions.as_str())];
+    let has_rules = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .any(|e| e.path().extension().is_some_and(|x| x == "luau"))
+        })
+        .unwrap_or(false);
+    if !has_rules {
+        files.push(("free_shipping.luau", EXAMPLE_RULE));
+        files.push(("free_shipping.test.luau", EXAMPLE_TEST));
     }
-    let errors = report.errors().count();
-    println!(
-        "checked {} polic{}, {} revision{}: {} fixture{} passed, {} failed; types: {}",
-        report.policies.len(),
-        if report.policies.len() == 1 { "y" } else { "ies" },
-        report.revisions_checked,
-        if report.revisions_checked == 1 { "" } else { "s" },
-        report.fixtures_passed,
-        if report.fixtures_passed == 1 { "" } else { "s" },
-        report.fixtures_failed,
-        report.typecheck.as_deref().unwrap_or("not run"),
-    );
-    if errors == 0 {
-        println!("ok");
-    } else {
-        println!("FAILED: {errors} error{}", if errors == 1 { "" } else { "s" });
+    for (name, text) in files {
+        let path = root.join(name);
+        let existed = path.exists();
+        if existed && name != "bree.d.luau" {
+            println!("kept    {}", shown(&path));
+            continue;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", shown(&path)))?;
+        println!(
+            "{} {}",
+            if existed { "updated" } else { "wrote  " },
+            shown(&path)
+        );
     }
+    println!("\nNext: bree check");
+    Ok(ExitCode::SUCCESS)
 }

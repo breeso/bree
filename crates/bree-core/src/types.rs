@@ -169,8 +169,15 @@ impl RuleTypes {
 /// A type expression as written, detached from the parser's arena.
 #[derive(Debug, Clone)]
 enum Syn {
-    Ref { prefix: Option<String>, name: String, generic: bool },
-    Table { props: Vec<Prop>, indexer: Option<(Box<Syn>, Box<Syn>)> },
+    Ref {
+        prefix: Option<String>,
+        name: String,
+        generic: bool,
+    },
+    Table {
+        props: Vec<Prop>,
+        indexer: Option<(Box<Syn>, Box<Syn>)>,
+    },
     Str(String),
     Nil,
     Union(Vec<Syn>),
@@ -229,7 +236,10 @@ pub(crate) fn required_paths(source: &str) -> Vec<String> {
 /// declarations; the type checker reports their syntax errors.
 pub(crate) fn declarations(source: &str) -> Declarations {
     let lines: Vec<&str> = source.lines().collect();
-    let mut decls = Declarations { doc: file_doc(&lines), ..Default::default() };
+    let mut decls = Declarations {
+        doc: file_doc(&lines),
+        ..Default::default()
+    };
     for c in require_regex().captures_iter(source) {
         decls.requires.insert(c[1].to_string(), c[2].to_string());
     }
@@ -260,7 +270,13 @@ pub(crate) fn declarations(source: &str) -> Declarations {
 
 fn syn(ty: Type<'_>, lines: &[&str]) -> Syn {
     match ty.kind() {
-        TypeKind::Reference { prefix, name, has_parameter_list, parameters, .. } => Syn::Ref {
+        TypeKind::Reference {
+            prefix,
+            name,
+            has_parameter_list,
+            parameters,
+            ..
+        } => Syn::Ref {
             prefix: prefix.map(|p| String::from_utf8_lossy(p.bytes()).to_string()),
             name: String::from_utf8_lossy(name.bytes()).to_string(),
             generic: has_parameter_list || !parameters.is_empty(),
@@ -278,9 +294,16 @@ fn syn(ty: Type<'_>, lines: &[&str]) -> Syn {
                     }
                 })
                 .collect(),
-            indexer: indexer.map(|i| (Box::new(syn(i.index_type, lines)), Box::new(syn(i.result_type, lines)))),
+            indexer: indexer.map(|i| {
+                (
+                    Box::new(syn(i.index_type, lines)),
+                    Box::new(syn(i.result_type, lines)),
+                )
+            }),
         },
-        TypeKind::SingletonString { value } => Syn::Str(String::from_utf8_lossy(value.as_bytes()).to_string()),
+        TypeKind::SingletonString { value } => {
+            Syn::Str(String::from_utf8_lossy(value.as_bytes()).to_string())
+        }
         TypeKind::Optional => Syn::Nil,
         TypeKind::Union { types } => Syn::Union(types.iter().map(|t| syn(*t, lines)).collect()),
         TypeKind::Group { ty } => Syn::Group(Box::new(syn(ty, lines))),
@@ -300,7 +323,9 @@ fn doc_above(lines: &[&str], line: usize) -> Option<String> {
         i -= 1;
         let text = lines[i].trim();
         match text.strip_prefix("--") {
-            Some(rest) if !rest.starts_with('!') && !rest.starts_with('[') => collected.push(rest.trim().to_string()),
+            Some(rest) if !rest.starts_with('!') && !rest.starts_with('[') => {
+                collected.push(rest.trim().to_string())
+            }
             _ => break,
         }
     }
@@ -331,8 +356,17 @@ fn file_doc(lines: &[&str]) -> Option<String> {
 // Resolving
 
 /// Resolve the `Input` and `Output` types of the rule at `path`.
-pub(crate) fn rule_types(path: &str, files: &BTreeMap<String, Declarations>) -> Result<RuleTypes, Vec<Problem>> {
-    let mut r = Resolver { files, named: BTreeMap::new(), origin: BTreeMap::new(), order: Vec::new(), problems: Vec::new() };
+pub(crate) fn rule_types(
+    path: &str,
+    files: &BTreeMap<String, Declarations>,
+) -> Result<RuleTypes, Vec<Problem>> {
+    let mut r = Resolver {
+        files,
+        named: BTreeMap::new(),
+        origin: BTreeMap::new(),
+        order: Vec::new(),
+        problems: Vec::new(),
+    };
     for name in ["Input", "Output"] {
         let line = files[path].aliases.get(name).map(|a| a.line);
         match r.alias(path, name, line) {
@@ -346,7 +380,10 @@ pub(crate) fn rule_types(path: &str, files: &BTreeMap<String, Declarations>) -> 
         }
     }
     if r.problems.is_empty() {
-        Ok(RuleTypes { named: r.named, order: r.order })
+        Ok(RuleTypes {
+            named: r.named,
+            order: r.order,
+        })
     } else {
         Err(r.problems)
     }
@@ -372,17 +409,22 @@ impl Resolver<'_> {
             if origin == path {
                 return Ok(Ty::Named(name.to_string()));
             }
-            let message = format!("two types named {name} are used, from {origin} and {path}; rename one of them");
+            let message = format!(
+                "two types named {name} are used, from {origin} and {path}; rename one of them"
+            );
             self.problems.push(Problem::at(path, line, message));
             return Err(());
         }
         let Some(alias) = self.files.get(path).and_then(|d| d.aliases.get(name)) else {
-            self.problems.push(Problem::at(path, line, format!("unknown type {name}")));
+            self.problems
+                .push(Problem::at(path, line, format!("unknown type {name}")));
             return Err(());
         };
         if alias.generic {
-            let message = format!("{name} is generic; types passed in or out of a rule must be concrete");
-            self.problems.push(Problem::at(path, Some(alias.line), message));
+            let message =
+                format!("{name} is generic; types passed in or out of a rule must be concrete");
+            self.problems
+                .push(Problem::at(path, Some(alias.line), message));
             return Err(());
         }
         let alias = alias.clone();
@@ -390,7 +432,14 @@ impl Resolver<'_> {
         self.origin.insert(name.to_string(), path.to_string());
         let index = self.order.len();
         self.order.push(name.to_string());
-        self.named.insert(name.to_string(), NamedType { name: name.to_string(), ty: Ty::Boolean, doc: alias.doc.clone() });
+        self.named.insert(
+            name.to_string(),
+            NamedType {
+                name: name.to_string(),
+                ty: Ty::Boolean,
+                doc: alias.doc.clone(),
+            },
+        );
 
         let ty = self.ty(path, &alias.ty, alias.line, false)?;
         if matches!(ty, Ty::Object(_) | Ty::Literals(_)) || name == "Input" || name == "Output" {
@@ -407,24 +456,44 @@ impl Resolver<'_> {
     fn ty(&mut self, path: &str, syn: &Syn, line: u32, field: bool) -> Result<Ty, ()> {
         match syn {
             Syn::Group(inner) => self.ty(path, inner, line, field),
-            Syn::Ref { prefix: None, name, generic } => {
+            Syn::Ref {
+                prefix: None,
+                name,
+                generic,
+            } => {
                 if *generic {
                     return self.fail(path, line, format!("{name}<...> is generic; types passed in or out of a rule must be concrete"));
                 }
-                let local = self.files.get(path).is_some_and(|d| d.aliases.contains_key(name));
+                let local = self
+                    .files
+                    .get(path)
+                    .is_some_and(|d| d.aliases.contains_key(name));
                 match name.as_str() {
                     _ if local => self.alias(path, name, Some(line)),
                     "boolean" => Ok(Ty::Boolean),
                     "number" => Ok(Ty::Number),
                     "integer" => Ok(Ty::Integer),
                     "string" => Ok(Ty::String),
-                    "any" | "unknown" => self.fail(path, line, format!("{name} has no fixed shape. {SUPPORTED}")),
+                    "any" | "unknown" => self.fail(
+                        path,
+                        line,
+                        format!("{name} has no fixed shape. {SUPPORTED}"),
+                    ),
                     "nil" => self.fail(path, line, "nil can only appear as T? on a field".into()),
                     other => self.fail(path, line, format!("unknown type {other}")),
                 }
             }
-            Syn::Ref { prefix: Some(prefix), name, .. } => {
-                let Some(spec) = self.files.get(path).and_then(|d| d.requires.get(prefix)).cloned() else {
+            Syn::Ref {
+                prefix: Some(prefix),
+                name,
+                ..
+            } => {
+                let Some(spec) = self
+                    .files
+                    .get(path)
+                    .and_then(|d| d.requires.get(prefix))
+                    .cloned()
+                else {
                     return self.fail(path, line, format!("{prefix}.{name}: {prefix} is not a local assigned from require(\"...\")"));
                 };
                 let target = match crate::runtime::resolve(path, &spec) {
@@ -433,7 +502,11 @@ impl Resolver<'_> {
                 };
                 match self.files.get(&target) {
                     None => self.fail(path, line, format!("{prefix}.{name}: no module {target}")),
-                    Some(d) if !d.exports(name) => self.fail(path, line, format!("{target} does not export a type named {name}")),
+                    Some(d) if !d.exports(name) => self.fail(
+                        path,
+                        line,
+                        format!("{target} does not export a type named {name}"),
+                    ),
                     Some(_) => self.alias(&target, name, Some(line)),
                 }
             }
@@ -446,35 +519,60 @@ impl Resolver<'_> {
                     let mut values: Vec<String> = Vec::new();
                     for m in &rest {
                         if let Syn::Str(v) = m
-                            && !values.contains(v) {
-                                values.push(v.clone());
-                            }
+                            && !values.contains(v)
+                        {
+                            values.push(v.clone());
+                        }
                     }
                     Ty::Literals(values)
                 } else if rest.len() == 1 {
                     self.ty(path, rest[0], line, false)?
                 } else {
-                    return self.fail(path, line, format!("unions can only combine string literals (\"a\" | \"b\"). {SUPPORTED}"));
+                    return self.fail(
+                        path,
+                        line,
+                        format!(
+                            "unions can only combine string literals (\"a\" | \"b\"). {SUPPORTED}"
+                        ),
+                    );
                 };
                 if !optional {
                     return Ok(inner);
                 }
                 if !field {
-                    return self.fail(path, line, "T? is only allowed on a field of a table".into());
+                    return self.fail(
+                        path,
+                        line,
+                        "T? is only allowed on a field of a table".into(),
+                    );
                 }
                 Ok(Ty::Optional(Box::new(inner)))
             }
-            Syn::Table { props, indexer: None } => {
+            Syn::Table {
+                props,
+                indexer: None,
+            } => {
                 let mut fields = Vec::new();
                 for p in props {
                     let ty = self.ty(path, &p.ty, p.line, true)?;
-                    fields.push(Field { name: p.name.clone(), ty, doc: p.doc.clone() });
+                    fields.push(Field {
+                        name: p.name.clone(),
+                        ty,
+                        doc: p.doc.clone(),
+                    });
                 }
                 Ok(Ty::Object(fields))
             }
-            Syn::Table { props, indexer: Some((key, value)) } => {
+            Syn::Table {
+                props,
+                indexer: Some((key, value)),
+            } => {
                 if !props.is_empty() {
-                    return self.fail(path, line, "a table type can have named fields or an indexer, not both".into());
+                    return self.fail(
+                        path,
+                        line,
+                        "a table type can have named fields or an indexer, not both".into(),
+                    );
                 }
                 let item = self.ty(path, value, line, false)?;
                 match &**key {
@@ -483,7 +581,11 @@ impl Resolver<'_> {
                     _ => self.fail(path, line, format!("only {{ T }} arrays and {{ [string]: T }} maps are supported. {SUPPORTED}")),
                 }
             }
-            Syn::Unsupported(what) => self.fail(path, line, format!("{what} types cannot be passed in or out of a rule. {SUPPORTED}")),
+            Syn::Unsupported(what) => self.fail(
+                path,
+                line,
+                format!("{what} types cannot be passed in or out of a rule. {SUPPORTED}"),
+            ),
         }
     }
 
@@ -510,9 +612,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.order, ["Input", "Service", "Output"]);
-        assert_eq!(t.named["Service"].ty, Ty::Literals(vec!["standard".into(), "express".into()]));
+        assert_eq!(
+            t.named["Service"].ty,
+            Ty::Literals(vec!["standard".into(), "express".into()])
+        );
         assert_eq!(t.named["Service"].doc.as_deref(), Some("A service level."));
-        let Ty::Object(fields) = t.input() else { panic!() };
+        let Ty::Object(fields) = t.input() else {
+            panic!()
+        };
         assert_eq!(fields[0].ty, Ty::Integer);
         assert_eq!(fields[0].doc.as_deref(), Some("Grams."));
         assert_eq!(fields[1].ty, Ty::Named("Service".into()));
@@ -525,17 +632,30 @@ mod tests {
     fn scalar_aliases_are_inlined() {
         let t = types("export type Cents = integer\nexport type Input = { total: Cents }\nexport type Output = { free: boolean }\n").unwrap();
         assert!(!t.named.contains_key("Cents"));
-        let Ty::Object(fields) = t.input() else { panic!() };
+        let Ty::Object(fields) = t.input() else {
+            panic!()
+        };
         assert_eq!(fields[0].ty, Ty::Integer);
     }
 
     #[test]
     fn rejects_types_without_a_json_meaning() {
-        let e = types("export type Input = { f: (number) -> number }\nexport type Output = { ok: boolean }\n").unwrap_err();
+        let e = types(
+            "export type Input = { f: (number) -> number }\nexport type Output = { ok: boolean }\n",
+        )
+        .unwrap_err();
         assert!(e[0].message.contains("function types cannot"), "{e:?}");
-        let e = types("export type Input = { v: number | string }\nexport type Output = { ok: boolean }\n").unwrap_err();
-        assert!(e[0].message.contains("unions can only combine string literals"), "{e:?}");
-        let e = types("export type Input = string\nexport type Output = { ok: boolean }\n").unwrap_err();
+        let e = types(
+            "export type Input = { v: number | string }\nexport type Output = { ok: boolean }\n",
+        )
+        .unwrap_err();
+        assert!(
+            e[0].message
+                .contains("unions can only combine string literals"),
+            "{e:?}"
+        );
+        let e = types("export type Input = string\nexport type Output = { ok: boolean }\n")
+            .unwrap_err();
         assert!(e[0].message.contains("Input must be a table type"), "{e:?}");
     }
 

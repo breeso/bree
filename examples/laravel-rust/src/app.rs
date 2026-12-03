@@ -1,12 +1,12 @@
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
-use crate::routes;
+use crate::{routes, rules};
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(bree_laravel::BreeServiceProvider);
+            providers.add(bree_laravel::BreeServiceProvider::new(&rules::RULES));
         })
         .with_routing(|routing, _| {
             routing.api(routes::api::routes).health("/up");

@@ -92,7 +92,11 @@ pub struct Violation {
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.field.is_empty() { f.write_str(&self.message) } else { write!(f, "{}: {}", self.field, self.message) }
+        if self.field.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.field, self.message)
+        }
     }
 }
 
@@ -108,10 +112,22 @@ pub struct EvalError {
 
 impl EvalError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        EvalError { code, message: message.into(), violations: Vec::new() }
+        EvalError {
+            code,
+            message: message.into(),
+            violations: Vec::new(),
+        }
     }
 
-    pub fn with_violations(code: ErrorCode, message: impl Into<String>, violations: Vec<Violation>) -> Self {
-        EvalError { code, message: message.into(), violations }
+    pub fn with_violations(
+        code: ErrorCode,
+        message: impl Into<String>,
+        violations: Vec<Violation>,
+    ) -> Self {
+        EvalError {
+            code,
+            message: message.into(),
+            violations,
+        }
     }
 }

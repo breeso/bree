@@ -64,19 +64,34 @@ impl RuleSet {
 /// Read every `.luau` file under `root`, keyed by forward-slash relative path.
 pub fn read_dir(root: &Path) -> Result<BTreeMap<String, String>, Vec<Problem>> {
     if !root.is_dir() {
-        return Err(vec![Problem::new(root.display().to_string(), "no such directory")]);
+        return Err(vec![Problem::new(
+            root.display().to_string(),
+            "no such directory",
+        )]);
     }
     let mut files = BTreeMap::new();
     let mut problems = Vec::new();
     walk(root, "", &mut files, &mut problems);
-    if problems.is_empty() { Ok(files) } else { Err(problems) }
+    if problems.is_empty() {
+        Ok(files)
+    } else {
+        Err(problems)
+    }
 }
 
-fn walk(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>, problems: &mut Vec<Problem>) {
+fn walk(
+    dir: &Path,
+    prefix: &str,
+    files: &mut BTreeMap<String, String>,
+    problems: &mut Vec<Problem>,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
-            problems.push(Problem::new(dir.display().to_string(), format!("cannot read: {e}")));
+            problems.push(Problem::new(
+                dir.display().to_string(),
+                format!("cannot read: {e}"),
+            ));
             return;
         }
     };
@@ -87,7 +102,11 @@ fn walk(dir: &Path, prefix: &str, files: &mut BTreeMap<String, String>, problems
         if name.starts_with('.') {
             continue;
         }
-        let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
         let path = entry.path();
         if path.is_dir() {
             walk(&path, &rel, files, problems);
@@ -107,15 +126,27 @@ pub fn load(files: BTreeMap<String, String>) -> Result<Arc<RuleSet>, Vec<Problem
     let files = Arc::new(files);
     let mut problems = Vec::new();
 
-    let decls: BTreeMap<String, Declarations> =
-        files.iter().filter(|(p, _)| !p.ends_with(".test.luau")).map(|(p, s)| (p.clone(), types::declarations(s))).collect();
+    let decls: BTreeMap<String, Declarations> = files
+        .iter()
+        .filter(|(p, _)| !p.ends_with(".test.luau"))
+        .map(|(p, s)| (p.clone(), types::declarations(s)))
+        .collect();
     let mut rule_paths = Vec::new();
     for (path, d) in &decls {
         match (d.exports("Input"), d.exports("Output")) {
             (true, true) => rule_paths.push(path.clone()),
             (true, false) | (false, true) => {
-                let (has, missing) = if d.exports("Input") { ("Input", "Output") } else { ("Output", "Input") };
-                problems.push(Problem::new(path, format!("exports {has} but not {missing}; a rule exports both, a module neither")));
+                let (has, missing) = if d.exports("Input") {
+                    ("Input", "Output")
+                } else {
+                    ("Output", "Input")
+                };
+                problems.push(Problem::new(
+                    path,
+                    format!(
+                        "exports {has} but not {missing}; a rule exports both, a module neither"
+                    ),
+                ));
             }
             (false, false) => {}
         }
@@ -168,13 +199,23 @@ pub fn load(files: BTreeMap<String, String>) -> Result<Arc<RuleSet>, Vec<Problem
         return Err(problems);
     }
 
-    let tests = files.keys().filter(|p| p.ends_with(".test.luau")).cloned().collect();
-    Ok(Arc::new(RuleSet { files, bytecode, rules, tests }))
+    let tests = files
+        .keys()
+        .filter(|p| p.ends_with(".test.luau"))
+        .cloned()
+        .collect();
+    Ok(Arc::new(RuleSet {
+        files,
+        bytecode,
+        rules,
+        tests,
+    }))
 }
 
 fn is_snake_case(s: &str) -> bool {
     let mut chars = s.chars();
-    matches!(chars.next(), Some('a'..='z')) && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+    matches!(chars.next(), Some('a'..='z'))
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
 }
 
 /// `sha256:` over the rule file and every module it requires, transitively.
@@ -203,5 +244,8 @@ fn digest(files: &BTreeMap<String, String>, path: &str) -> String {
         }
     }
     let hash = hasher.finalize();
-    format!("sha256:{}", hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!(
+        "sha256:{}",
+        hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
 }

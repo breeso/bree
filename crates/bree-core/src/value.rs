@@ -10,11 +10,19 @@ use crate::types::{RuleTypes, Ty};
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 fn join(parent: &str, child: &str) -> String {
-    if parent.is_empty() { child.to_string() } else { format!("{parent}.{child}") }
+    if parent.is_empty() {
+        child.to_string()
+    } else {
+        format!("{parent}.{child}")
+    }
 }
 
 fn literals(values: &[String]) -> String {
-    values.iter().map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join(", ")
+    values
+        .iter()
+        .map(|v| format!("\"{v}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Check a JSON value against a type. Returns every violation found.
@@ -25,7 +33,12 @@ pub(crate) fn validate(types: &RuleTypes, ty: &Ty, value: &Json) -> Vec<Violatio
 }
 
 fn walk(types: &RuleTypes, ty: &Ty, value: &Json, field: &str, out: &mut Vec<Violation>) {
-    let mut fail = |message: String| out.push(Violation { field: field.to_string(), message });
+    let mut fail = |message: String| {
+        out.push(Violation {
+            field: field.to_string(),
+            message,
+        })
+    };
     match (types.resolve(ty), value) {
         (Ty::Optional(_), Json::Null) => {}
         (Ty::Optional(inner), v) => walk(types, inner, v, field, out),
@@ -61,12 +74,18 @@ fn walk(types: &RuleTypes, ty: &Ty, value: &Json, field: &str, out: &mut Vec<Vio
                 match map.get(&f.name) {
                     Some(v) => walk(types, &f.ty, v, &join(field, &f.name), out),
                     None if matches!(f.ty, Ty::Optional(_)) => {}
-                    None => out.push(Violation { field: join(field, &f.name), message: "is required".into() }),
+                    None => out.push(Violation {
+                        field: join(field, &f.name),
+                        message: "is required".into(),
+                    }),
                 }
             }
             for k in map.keys() {
                 if !fields.iter().any(|f| &f.name == k) {
-                    out.push(Violation { field: join(field, k), message: "is not a field of this type".into() });
+                    out.push(Violation {
+                        field: join(field, k),
+                        message: "is not a field of this type".into(),
+                    });
                 }
             }
         }
@@ -114,10 +133,19 @@ fn lua_kind(value: &LuaValue) -> &'static str {
 /// Convert a Luau value to JSON, following the type: it tells arrays from
 /// objects and integers from numbers. Anything the type does not allow is
 /// reported, and the result is `None`.
-pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str, out: &mut Vec<Violation>) -> Option<Json> {
+pub(crate) fn from_lua(
+    types: &RuleTypes,
+    ty: &Ty,
+    value: &LuaValue,
+    field: &str,
+    out: &mut Vec<Violation>,
+) -> Option<Json> {
     let before = out.len();
     let mut fail = |message: String| {
-        out.push(Violation { field: field.to_string(), message });
+        out.push(Violation {
+            field: field.to_string(),
+            message,
+        });
         None
     };
     let number = |v: &LuaValue| match v {
@@ -147,17 +175,20 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                 Some(Json::Number((n as i64).into()))
             }
         }
-        (Ty::Number, v) if number(v).is_some() => match Number::from_f64(number(v).unwrap_or_default()) {
-            Some(n) => Some(Json::Number(n)),
-            None => fail("must be a finite number".into()),
-        },
+        (Ty::Number, v) if number(v).is_some() => {
+            match Number::from_f64(number(v).unwrap_or_default()) {
+                Some(n) => Some(Json::Number(n)),
+                None => fail("must be a finite number".into()),
+            }
+        }
         (Ty::Array(item), LuaValue::Table(t)) => {
             let len = t.raw_len();
             let mut extra = false;
             for pair in t.pairs::<LuaValue, LuaValue>() {
                 match pair {
                     Ok((LuaValue::Integer(i), _)) if i >= 1 && (i as usize) <= len => {}
-                    Ok((LuaValue::Number(n), _)) if n >= 1.0 && n.fract() == 0.0 && (n as usize) <= len => {}
+                    Ok((LuaValue::Number(n), _))
+                        if n >= 1.0 && n.fract() == 0.0 && (n as usize) <= len => {}
                     _ => extra = true,
                 }
             }
@@ -167,7 +198,10 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                 let mut items = Vec::with_capacity(len);
                 for i in 1..=len {
                     let v: LuaValue = t.raw_get(i).unwrap_or(LuaValue::Nil);
-                    items.push(from_lua(types, item, &v, &join(field, &(i - 1).to_string()), out).unwrap_or(Json::Null));
+                    items.push(
+                        from_lua(types, item, &v, &join(field, &(i - 1).to_string()), out)
+                            .unwrap_or(Json::Null),
+                    );
                 }
                 Some(Json::Array(items))
             }
@@ -183,7 +217,10 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                         }
                     }
                     _ => {
-                        out.push(Violation { field: field.to_string(), message: "must only have string keys".into() });
+                        out.push(Violation {
+                            field: field.to_string(),
+                            message: "must only have string keys".into(),
+                        });
                     }
                 }
             }
@@ -195,7 +232,10 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                 let v: LuaValue = t.raw_get(f.name.as_str()).unwrap_or(LuaValue::Nil);
                 let path = join(field, &f.name);
                 if v.is_nil() && !matches!(f.ty, Ty::Optional(_)) {
-                    out.push(Violation { field: path, message: "is required".into() });
+                    out.push(Violation {
+                        field: path,
+                        message: "is required".into(),
+                    });
                     continue;
                 }
                 if v.is_nil() {
@@ -212,7 +252,10 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                         LuaValue::String(s) => s.to_string_lossy().to_string(),
                         other => format!("[{}]", lua_kind(other)),
                     };
-                    out.push(Violation { field: join(field, &name), message: "is not a field of this type".into() });
+                    out.push(Violation {
+                        field: join(field, &name),
+                        message: "is not a field of this type".into(),
+                    });
                 }
             }
             Some(Json::Object(map))
@@ -227,7 +270,11 @@ pub(crate) fn from_lua(types: &RuleTypes, ty: &Ty, value: &LuaValue, field: &str
                 Ty::Boolean => "a boolean",
                 Ty::Optional(_) | Ty::Named(_) => "a value",
             };
-            let got = if other.is_nil() { "nil" } else { lua_kind(other) };
+            let got = if other.is_nil() {
+                "nil"
+            } else {
+                lua_kind(other)
+            };
             fail(format!("must be {expected}, got {got}"))
         }
     };
@@ -245,13 +292,34 @@ mod tests {
 
     fn types(input: Ty) -> RuleTypes {
         let mut named = BTreeMap::new();
-        named.insert("Input".to_string(), NamedType { name: "Input".into(), ty: input, doc: None });
-        named.insert("Output".to_string(), NamedType { name: "Output".into(), ty: Ty::Object(vec![]), doc: None });
-        RuleTypes { named, order: vec!["Input".into(), "Output".into()] }
+        named.insert(
+            "Input".to_string(),
+            NamedType {
+                name: "Input".into(),
+                ty: input,
+                doc: None,
+            },
+        );
+        named.insert(
+            "Output".to_string(),
+            NamedType {
+                name: "Output".into(),
+                ty: Ty::Object(vec![]),
+                doc: None,
+            },
+        );
+        RuleTypes {
+            named,
+            order: vec!["Input".into(), "Output".into()],
+        }
     }
 
     fn field(name: &str, ty: Ty) -> Field {
-        Field { name: name.into(), ty, doc: None }
+        Field {
+            name: name.into(),
+            ty,
+            doc: None,
+        }
     }
 
     #[test]
@@ -260,9 +328,16 @@ mod tests {
             field("weight", Ty::Integer),
             field("service", Ty::Literals(vec!["standard".into()])),
             field("note", Ty::Optional(Box::new(Ty::String))),
-            field("items", Ty::Array(Box::new(Ty::Object(vec![field("qty", Ty::Integer)])))),
+            field(
+                "items",
+                Ty::Array(Box::new(Ty::Object(vec![field("qty", Ty::Integer)]))),
+            ),
         ]));
-        let v = validate(&t, t.input(), &json!({"weight": 1.5, "service": "express", "items": [{"qty": 1}, {"qty": "2"}], "extra": 1}));
+        let v = validate(
+            &t,
+            t.input(),
+            &json!({"weight": 1.5, "service": "express", "items": [{"qty": 1}, {"qty": "2"}], "extra": 1}),
+        );
         let shown: Vec<String> = v.iter().map(|v| v.to_string()).collect();
         assert_eq!(
             shown,
@@ -273,6 +348,13 @@ mod tests {
                 "extra: is not a field of this type"
             ]
         );
-        assert!(validate(&t, t.input(), &json!({"weight": 2, "service": "standard", "items": [], "note": null})).is_empty());
+        assert!(
+            validate(
+                &t,
+                t.input(),
+                &json!({"weight": 2, "service": "standard", "items": [], "note": null})
+            )
+            .is_empty()
+        );
     }
 }

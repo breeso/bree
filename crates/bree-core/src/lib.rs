@@ -18,7 +18,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use engine::{Builder, Bundle, Decision, Engine, Rule, RuleSpec, RuleSummary};
+pub use engine::{Builder, Bundle, Decision, Engine, ReloadEvent, Rule, RuleSpec, RuleSummary};
 pub use error::{ErrorCode, EvalError, Violation};
 pub use rules::{RuleInfo, RuleSet};
 pub use runtime::Limits;
@@ -38,11 +38,18 @@ pub struct Problem {
 
 impl Problem {
     pub fn new(file: impl AsRef<str>, message: impl Into<String>) -> Self {
-        Problem { file: file.as_ref().replace('\\', "/"), line: None, message: message.into() }
+        Problem {
+            file: file.as_ref().replace('\\', "/"),
+            line: None,
+            message: message.into(),
+        }
     }
 
     pub fn at(file: impl AsRef<str>, line: Option<u32>, message: impl Into<String>) -> Self {
-        Problem { line, ..Problem::new(file, message) }
+        Problem {
+            line,
+            ..Problem::new(file, message)
+        }
     }
 }
 
@@ -67,10 +74,17 @@ impl LoadError {
             problems
                 .into_iter()
                 .map(|p| {
-                    if root.is_empty() || p.file.starts_with(root) || Path::new(&p.file).is_absolute() || p.file.starts_with('(') {
+                    if root.is_empty()
+                        || p.file.starts_with(root)
+                        || Path::new(&p.file).is_absolute()
+                        || p.file.starts_with('(')
+                    {
                         p
                     } else {
-                        Problem { file: format!("{root}/{}", p.file), ..p }
+                        Problem {
+                            file: format!("{root}/{}", p.file),
+                            ..p
+                        }
                     }
                 })
                 .collect(),
@@ -81,7 +95,11 @@ impl LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let n = self.0.len();
-        write!(f, "the rules have {n} problem{}:", if n == 1 { "" } else { "s" })?;
+        write!(
+            f,
+            "the rules have {n} problem{}:",
+            if n == 1 { "" } else { "s" }
+        )?;
         for p in &self.0 {
             write!(f, "\n  {p}")?;
         }
@@ -112,13 +130,24 @@ impl CheckReport {
 /// Type check a set of files and, if they type check, run their tests. This
 /// is what `bree check`, `bree::rules!` and every load or reload of an
 /// [`Engine`] do.
-pub fn check_files(files: std::collections::BTreeMap<String, String>, limits: Limits) -> CheckReport {
+pub fn check_files(
+    files: std::collections::BTreeMap<String, String>,
+    limits: Limits,
+) -> CheckReport {
     match rules::load(files) {
         Ok(rules) => {
             let tests = testing::run_tests(&rules, limits);
-            CheckReport { rules: Some(rules), problems: Vec::new(), tests }
+            CheckReport {
+                rules: Some(rules),
+                problems: Vec::new(),
+                tests,
+            }
         }
-        Err(problems) => CheckReport { rules: None, problems, tests: Vec::new() },
+        Err(problems) => CheckReport {
+            rules: None,
+            problems,
+            tests: Vec::new(),
+        },
     }
 }
 
@@ -126,6 +155,10 @@ pub fn check_files(files: std::collections::BTreeMap<String, String>, limits: Li
 pub fn check_dir(root: &Path, limits: Limits) -> CheckReport {
     match rules::read_dir(root) {
         Ok(files) => check_files(files, limits),
-        Err(problems) => CheckReport { rules: None, problems, tests: Vec::new() },
+        Err(problems) => CheckReport {
+            rules: None,
+            problems,
+            tests: Vec::new(),
+        },
     }
 }

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use luau_analysis::frontend::resolver::ModuleInfo;
 use luau_analysis::{
-    DefinitionEnvironment, FileResolver, Frontend, FrontendOptions, ModuleName, NullConfigResolver, SourceCode, SourceCodeType,
-    TypeCheckLimits,
+    DefinitionEnvironment, FileResolver, Frontend, FrontendOptions, ModuleName, NullConfigResolver,
+    SourceCode, SourceCodeType, TypeCheckLimits,
 };
 use luau_common::BString;
 use luau_config::{Config, Mode};
@@ -41,19 +41,34 @@ impl FileResolver for Files {
     fn read_source(&mut self, name: &ModuleName) -> Option<SourceCode> {
         let key = String::from_utf8_lossy(name.as_ref()).to_string();
         let source = self.files.get(&key).or_else(|| self.shapes.get(&key))?;
-        Some(SourceCode { source: BString::from(source.as_str()), kind: SourceCodeType::Module })
+        Some(SourceCode {
+            source: BString::from(source.as_str()),
+            kind: SourceCodeType::Module,
+        })
     }
 
-    fn resolve_module(&mut self, context: Option<&ModuleInfo>, expr: Expression<'_>, _limits: &TypeCheckLimits) -> Option<ModuleInfo> {
-        let ExpressionKind::String { value, .. } = expr.kind() else { return None };
+    fn resolve_module(
+        &mut self,
+        context: Option<&ModuleInfo>,
+        expr: Expression<'_>,
+        _limits: &TypeCheckLimits,
+    ) -> Option<ModuleInfo> {
+        let ExpressionKind::String { value, .. } = expr.kind() else {
+            return None;
+        };
         let spec = String::from_utf8_lossy(value.as_bytes()).to_string();
         let from = context.map(|c| String::from_utf8_lossy(c.name.as_ref()).to_string())?;
         let target = resolve(&from, &spec).ok()?;
-        Some(ModuleInfo { name: BString::from(target.as_str()), optional: false })
+        Some(ModuleInfo {
+            name: BString::from(target.as_str()),
+            optional: false,
+        })
     }
 
     fn environment_for_module(&self, name: &ModuleName) -> Option<BString> {
-        AsRef::<[u8]>::as_ref(name).ends_with(b".test.luau").then(|| BString::from(TEST_ENVIRONMENT))
+        AsRef::<[u8]>::as_ref(name)
+            .ends_with(b".test.luau")
+            .then(|| BString::from(TEST_ENVIRONMENT))
     }
 }
 
@@ -69,22 +84,40 @@ fn shape_path(rule: &str) -> String {
 pub(crate) fn type_check(files: &Arc<BTreeMap<String, String>>, rules: &[String]) -> Vec<Problem> {
     let mut shapes = BTreeMap::new();
     for rule in rules {
-        let stem = rule.rsplit('/').next().unwrap_or(rule).trim_end_matches(".luau");
+        let stem = rule
+            .rsplit('/')
+            .next()
+            .unwrap_or(rule)
+            .trim_end_matches(".luau");
         shapes.insert(
             shape_path(rule),
             format!("--!strict\nlocal Rule = require(\"./{stem}\")\nlocal _: (Rule.Input) -> Rule.Output = Rule\n"),
         );
     }
-    let names: Vec<String> = files.keys().cloned().chain(shapes.keys().cloned()).collect();
+    let names: Vec<String> = files
+        .keys()
+        .cloned()
+        .chain(shapes.keys().cloned())
+        .collect();
 
     let mut config = Config::default();
     config.mode = Mode::Strict;
     let mut frontend = Frontend::new(
-        Files { files: files.clone(), shapes },
-        NullConfigResolver { default_config: config },
-        FrontendOptions { retain_full_type_graphs: true, ..FrontendOptions::default() },
+        Files {
+            files: files.clone(),
+            shapes,
+        },
+        NullConfigResolver {
+            default_config: config,
+        },
+        FrontendOptions {
+            retain_full_type_graphs: true,
+            ..FrontendOptions::default()
+        },
     );
-    let internal = |what: &str, e: &dyn std::fmt::Display| vec![Problem::new("(type checker)", format!("{what}: {e}"))];
+    let internal = |what: &str, e: &dyn std::fmt::Display| {
+        vec![Problem::new("(type checker)", format!("{what}: {e}"))]
+    };
     if let Err(e) = frontend.register_builtin_globals(DefinitionEnvironment::Globals) {
         return internal("could not start", &e);
     }

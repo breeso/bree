@@ -4,15 +4,18 @@ members = [
     "crates/bree-core",
     "crates/bree-macros",
     "crates/bree",
-    # "crates/bree-server",
-    # "crates/bree-cli",
+    "crates/bree-server",
+    "crates/bree-cli",
+    "crates/bree-laravel",
+    "examples/laravel-rust",
 ]
+exclude = ["examples/typed-but-wrong"]
 default-members = [
     "crates/bree-core",
     "crates/bree-macros",
     "crates/bree",
-    # "crates/bree-server",
-    # "crates/bree-cli",
+    "crates/bree-server",
+    "crates/bree-cli",
 ]
 
 [workspace.package]

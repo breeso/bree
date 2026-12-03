@@ -1,93 +1,109 @@
-//! The Bree HTTP API, version 1.
+//! The Bree HTTP API, version 1: evaluate rules from languages that cannot
+//! embed the engine.
 //!
 //! | Method | Path | Answer |
 //! | --- | --- | --- |
-//! | GET | `/v1/health` | `{ "status": "ok", "bree": "<version>" }` |
-//! | GET | `/v1/policies` | every loaded policy and its active revision |
-//! | GET | `/v1/policies/{policy}` | one policy |
-//! | POST | `/v1/policies/{policy}/evaluate` | a decision, or an error envelope |
+//! | GET | `/v1/health` | `{ "status": "ok", "bree": "<version>", "last_reload_error": ... }` |
+//! | GET | `/v1/rules` | every loaded rule, with its digest and fingerprint |
+//! | POST | `/v1/rules/{rule}` | the body is the input; the answer is a decision or an error |
 //!
-//! A decision answers 200 with the policy's output and the revision that
-//! produced it. Anything else answers with
-//! `{ "error": { "code", "message", "violations"? } }` and the status of its
-//! [`bree::ErrorCode`]: 4xx when the caller sent something wrong, 5xx when the
-//! policy failed.
-
-use std::sync::Arc;
+//! A rule in a folder keeps its slash: `POST /v1/rules/billing/refunds`.
+//!
+//! A decision answers 200 with `{ "rule", "digest", "output" }`. Anything else
+//! answers `{ "error": { "code", "message", "violations"? } }` with the
+//! status of its [`bree::ErrorCode`]: 4xx when the caller sent something
+//! wrong, 5xx when the rule failed.
+//!
+//! A caller with generated types can send `Bree-Fingerprint: <fingerprint>`;
+//! the server answers 409 `types_mismatch` if the rule's types have changed.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
-use bree::{Engine, ErrorCode, EvalError, Request};
-use serde::Deserialize;
+use bree::{Engine, ErrorCode, EvalError};
 use serde_json::json;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EvaluateBody {
-    input: serde_json::Value,
-    #[serde(default)]
-    revision: Option<String>,
-    #[serde(default)]
-    contract_version: Option<u32>,
-}
+/// The header a typed caller sends with the fingerprint it was built against.
+pub const FINGERPRINT_HEADER: &str = "bree-fingerprint";
 
 /// Build the router for an engine.
-pub fn router(engine: Arc<Engine>) -> Router {
+pub fn router(engine: Engine) -> Router {
     Router::new()
         .route("/v1/health", get(health))
-        .route("/v1/policies", get(policies))
-        .route("/v1/policies/{policy}", get(policy))
-        .route("/v1/policies/{policy}/evaluate", post(evaluate))
+        .route("/v1/rules", get(rules))
+        .route("/v1/rules/{*rule}", get(rule).post(evaluate))
         .fallback(not_found)
         .with_state(engine)
 }
 
 fn error_response(error: &EvalError) -> Response {
-    let status = StatusCode::from_u16(error.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status =
+        StatusCode::from_u16(error.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({ "error": error }))).into_response()
 }
 
-async fn health(State(engine): State<Arc<Engine>>) -> Response {
-    let reload_error = engine.last_reload_error();
+async fn health(State(engine): State<Engine>) -> Response {
     Json(json!({
         "status": "ok",
         "bree": bree::VERSION,
-        "last_reload_error": reload_error,
+        "last_reload_error": engine.last_reload_error(),
     }))
     .into_response()
 }
 
-async fn policies(State(engine): State<Arc<Engine>>) -> Response {
-    Json(json!({ "policies": engine.policies() })).into_response()
+async fn rules(State(engine): State<Engine>) -> Response {
+    Json(json!({ "rules": engine.rules() })).into_response()
 }
 
-async fn policy(State(engine): State<Arc<Engine>>, Path(name): Path<String>) -> Response {
-    match engine.policy(&name) {
+async fn rule(State(engine): State<Engine>, Path(name): Path<String>) -> Response {
+    match engine.rules().into_iter().find(|r| r.name == name) {
         Some(summary) => Json(summary).into_response(),
-        None => error_response(&EvalError::new(ErrorCode::PolicyNotFound, format!("no policy named `{name}` is loaded"))),
+        None => error_response(&EvalError::new(
+            ErrorCode::RuleNotFound,
+            format!("no rule named {name}"),
+        )),
     }
 }
 
-async fn evaluate(State(engine): State<Arc<Engine>>, Path(name): Path<String>, body: Bytes) -> Response {
-    let body: EvaluateBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
+async fn evaluate(
+    State(engine): State<Engine>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let input: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
         Err(e) => {
             return error_response(&EvalError::new(
                 ErrorCode::InvalidRequest,
-                format!("the body must be JSON like {{\"input\": {{...}}}}: {e}"),
+                format!("the body must be the rule's input as JSON: {e}"),
             ));
         }
     };
-    let request = Request { policy: name, input: body.input, revision: body.revision, contract_version: body.contract_version };
-    let result = tokio::task::spawn_blocking(move || engine.evaluate_request(&request)).await;
+    let fingerprint = match headers.get(FINGERPRINT_HEADER).map(|v| v.to_str()) {
+        None => None,
+        Some(Ok(v)) => Some(v.to_string()),
+        Some(Err(_)) => {
+            return error_response(&EvalError::new(
+                ErrorCode::InvalidRequest,
+                "the Bree-Fingerprint header is not text",
+            ));
+        }
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        engine.evaluate_expecting(&name, fingerprint.as_deref(), &input)
+    })
+    .await;
     match result {
-        Ok(Ok(evaluation)) => Json(evaluation).into_response(),
+        Ok(Ok(decision)) => Json(decision).into_response(),
         Ok(Err(error)) => error_response(&error),
-        Err(e) => error_response(&EvalError::new(ErrorCode::PolicyError, format!("evaluation panicked: {e}"))),
+        Err(e) => error_response(&EvalError::new(
+            ErrorCode::RuleError,
+            format!("evaluation panicked: {e}"),
+        )),
     }
 }
 
@@ -100,7 +116,7 @@ async fn not_found() -> Response {
 }
 
 /// Serve the API until the process receives Ctrl-C.
-pub async fn serve(engine: Arc<Engine>, addr: std::net::SocketAddr) -> std::io::Result<()> {
+pub async fn serve(engine: Engine, addr: std::net::SocketAddr) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, router(engine))
         .with_graceful_shutdown(async {

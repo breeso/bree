@@ -13,8 +13,8 @@ use mlua::{Function, Table, Value as LuaValue};
 use regex::Regex;
 use serde::Serialize;
 
-use crate::rules::RuleSet;
 use crate::ErrorCode;
+use crate::rules::RuleSet;
 use crate::runtime::{Limits, Vm, decode, message};
 
 /// The outcome of one test.
@@ -30,6 +30,25 @@ pub struct TestResult {
 impl TestResult {
     pub fn passed(&self) -> bool {
         self.failure.is_none()
+    }
+
+    /// `test "name" failed`, then the reason indented on the lines below.
+    pub fn summary(&self) -> String {
+        match &self.failure {
+            None => format!("test \"{}\" passed", self.name),
+            Some(f) => {
+                let reason: Vec<String> = f.message.lines().map(|l| format!("    {l}")).collect();
+                format!(
+                    "test \"{}\" failed
+{}",
+                    self.name,
+                    reason.join(
+                        "
+"
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -68,14 +87,24 @@ fn run_file(rules: &Arc<RuleSet>, limits: Limits, file: &str, results: &mut Vec<
         let outcome = (|| -> Result<(), String> {
             let vm = Vm::new(rules, limits, true).map_err(|e| e.to_string())?;
             vm.require(file).map_err(|e| describe(&vm, &e))?;
-            let tests: Function = vm.lua.globals().get("__bree_tests").map_err(|e| e.to_string())?;
+            let tests: Function = vm
+                .lua
+                .globals()
+                .get("__bree_tests")
+                .map_err(|e| e.to_string())?;
             let tests: Table = tests.call(()).map_err(|e| e.to_string())?;
             let test: Table = tests.raw_get(index + 1).map_err(|e| e.to_string())?;
             let body: Function = test.raw_get("body").map_err(|e| e.to_string())?;
-            body.call::<LuaValue>(()).map(|_| ()).map_err(|e| describe(&vm, &e))
+            body.call::<LuaValue>(())
+                .map(|_| ())
+                .map_err(|e| describe(&vm, &e))
         })();
         results.push(match outcome {
-            Ok(()) => TestResult { file: file.to_string(), name: name.clone(), failure: None },
+            Ok(()) => TestResult {
+                file: file.to_string(),
+                name: name.clone(),
+                failure: None,
+            },
             Err(message) => {
                 let (line, message) = locate(file, &message);
                 fail(name, line, message)
@@ -87,7 +116,11 @@ fn run_file(rules: &Arc<RuleSet>, limits: Limits, file: &str, results: &mut Vec<
 fn declared(rules: &Arc<RuleSet>, limits: Limits, file: &str) -> Result<Vec<String>, String> {
     let vm = Vm::new(rules, limits, true).map_err(|e| e.to_string())?;
     vm.require(file).map_err(|e| describe(&vm, &e))?;
-    let tests: Function = vm.lua.globals().get("__bree_tests").map_err(|e| e.to_string())?;
+    let tests: Function = vm
+        .lua
+        .globals()
+        .get("__bree_tests")
+        .map_err(|e| e.to_string())?;
     let tests: Table = tests.call(()).map_err(|e| e.to_string())?;
     let mut names = Vec::new();
     for i in 1..=tests.raw_len() {
@@ -102,12 +135,22 @@ fn declared(rules: &Arc<RuleSet>, limits: Limits, file: &str) -> Result<Vec<Stri
 /// code, and the position in the test file when there is one.
 fn describe(vm: &Vm, error: &mlua::Error) -> String {
     let e = vm.classify(error);
-    if vm.tripped() || matches!(e.code, ErrorCode::MemoryLimitExceeded | ErrorCode::ExecutionLimitExceeded) {
+    if vm.tripped()
+        || matches!(
+            e.code,
+            ErrorCode::MemoryLimitExceeded | ErrorCode::ExecutionLimitExceeded
+        )
+    {
         return format!("{}: {}", e.code, e.message);
     }
     let text = message(error);
-    let Some(inner) = decode(&text) else { return text };
-    let position = position_regex().find(&text).map(|m| m.as_str().to_string()).unwrap_or_default();
+    let Some(inner) = decode(&text) else {
+        return text;
+    };
+    let position = position_regex()
+        .find(&text)
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default();
     let detail = match inner.violations.first() {
         Some(v) if !v.field.is_empty() => format!("{}: {}: {}", inner.code, v.field, v.message),
         Some(v) => format!("{}: {}", inner.code, v.message),
@@ -127,8 +170,9 @@ fn locate(file: &str, message: &str) -> (Option<u32>, String) {
     let prefix = format!("{file}:");
     if let Some(rest) = message.strip_prefix(&prefix)
         && let Some((line, text)) = rest.split_once(": ")
-            && let Ok(line) = line.parse() {
-                return (Some(line), text.to_string());
-            }
+        && let Ok(line) = line.parse()
+    {
+        return (Some(line), text.to_string());
+    }
     (None, message.to_string())
 }

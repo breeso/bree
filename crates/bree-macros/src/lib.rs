@@ -43,7 +43,10 @@ pub fn rules(input: TokenStream) -> TokenStream {
     let mut out = String::new();
     if let Ok(files) = bree_core::rules::read_dir(&root) {
         for path in files.keys() {
-            out.push_str(&format!("const _: &str = ::core::include_str!({:?});\n", format!("{root_text}/{path}")));
+            out.push_str(&format!(
+                "const _: &str = ::core::include_str!({:?});\n",
+                format!("{root_text}/{path}")
+            ));
         }
     }
 
@@ -53,13 +56,17 @@ pub fn rules(input: TokenStream) -> TokenStream {
             for p in problems {
                 out.push_str(&format!("::core::compile_error!({:?});\n", p.to_string()));
             }
-            return out.parse().unwrap_or_else(|_| error("bree::rules!: could not report the problems"));
+            return out
+                .parse()
+                .unwrap_or_else(|_| error("bree::rules!: could not report the problems"));
         }
     };
     match codegen::rust(&rules, &rel, Embed::Include(&root_text)) {
         Ok(code) => {
             out.push_str(&code);
-            out.parse().unwrap_or_else(|e| error(&format!("bree::rules!: generated code does not parse: {e}")))
+            out.parse().unwrap_or_else(|e| {
+                error(&format!("bree::rules!: generated code does not parse: {e}"))
+            })
         }
         Err(problems) => {
             let text: Vec<String> = problems.iter().map(Problem::to_string).collect();
@@ -72,15 +79,22 @@ fn literal(input: TokenStream) -> Result<String, String> {
     let usage = "expected a path to the rules directory: bree::rules!(\"rules\")";
     let mut tokens = input.into_iter();
     let token = match tokens.next() {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::None => g.stream().into_iter().next(),
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::None => {
+            g.stream().into_iter().next()
+        }
         other => other,
     };
-    let Some(TokenTree::Literal(lit)) = token else { return Err(usage.into()) };
+    let Some(TokenTree::Literal(lit)) = token else {
+        return Err(usage.into());
+    };
     if tokens.next().is_some() {
         return Err(usage.into());
     }
     let text = lit.to_string();
-    let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).ok_or(usage)?;
+    let inner = text
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .ok_or(usage)?;
     if inner.contains('\\') {
         return Err("write the rules path with forward slashes and no escapes".into());
     }
@@ -90,9 +104,13 @@ fn literal(input: TokenStream) -> Result<String, String> {
 /// `\\?\C:\x` -> `C:/x`, for `include_str!`.
 fn strip_verbatim(path: &Path) -> String {
     let text = path.display().to_string();
-    text.strip_prefix(r"\\?\").unwrap_or(&text).replace('\\', "/")
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/")
 }
 
 fn error(message: &str) -> TokenStream {
-    format!("::core::compile_error!({message:?});").parse().unwrap_or_default()
+    format!("::core::compile_error!({message:?});")
+        .parse()
+        .unwrap_or_default()
 }

@@ -3,6 +3,11 @@
 mod app;
 pub mod handlers;
 pub mod routes;
-pub mod shipment_eligibility;
+pub mod testing;
+
+/// The rules in `rules/`, type checked and tested when this crate compiles.
+pub mod rules {
+    bree::rules!("rules");
+}
 
 pub use app::{configure, create};

@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mlua::chunk::ChunkMode;
-use mlua::{Error as LuaError, Function, Lua, LuaOptions, StdLib, Table, Value as LuaValue, VmState};
+use mlua::{
+    Error as LuaError, Function, Lua, LuaOptions, StdLib, Table, Value as LuaValue, VmState,
+};
 use serde_json::Value as Json;
 
 use crate::error::{ErrorCode, EvalError, Violation};
@@ -36,7 +38,11 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_steps: 1_000_000, max_memory_bytes: 16 * 1024 * 1024, timeout: Duration::from_millis(1000) }
+        Limits {
+            max_steps: 1_000_000,
+            max_memory_bytes: 16 * 1024 * 1024,
+            timeout: Duration::from_millis(1000),
+        }
     }
 }
 
@@ -46,7 +52,17 @@ enum Trip {
     Time,
 }
 
-const REMOVED_GLOBALS: &[&str] = &["print", "gcinfo", "collectgarbage", "getfenv", "setfenv", "loadstring", "os", "debug", "newproxy"];
+const REMOVED_GLOBALS: &[&str] = &[
+    "print",
+    "gcinfo",
+    "collectgarbage",
+    "getfenv",
+    "setfenv",
+    "loadstring",
+    "os",
+    "debug",
+    "newproxy",
+];
 const LOADED_KEY: &str = "bree.loaded";
 const LOADING_KEY: &str = "bree.loading";
 const PRELUDE: &str = include_str!("luau/prelude.luau");
@@ -55,7 +71,12 @@ const TEST_PRELUDE: &str = include_str!("luau/test_prelude.luau");
 pub(crate) const MARKER: &str = "\u{1f}bree\u{1f}";
 
 /// Evaluate a rule once, in a fresh VM.
-pub(crate) fn evaluate(rules: &Arc<RuleSet>, rule: &RuleInfo, limits: Limits, input: &Json) -> Result<Json, EvalError> {
+pub(crate) fn evaluate(
+    rules: &Arc<RuleSet>,
+    rule: &RuleInfo,
+    limits: Limits,
+    input: &Json,
+) -> Result<Json, EvalError> {
     let vm = Vm::new(rules, limits, false)?;
     vm.call_rule(rule, input)
 }
@@ -71,11 +92,30 @@ impl Vm {
     /// A fresh, sealed VM. Test VMs also get `test`, `expect`, and a
     /// `require` that returns rules wrapped so they are called the way the
     /// engine calls them.
-    pub(crate) fn new(rules: &Arc<RuleSet>, limits: Limits, testing: bool) -> Result<Vm, EvalError> {
-        let start = |e: LuaError| EvalError::new(ErrorCode::RuleError, format!("could not start the rule runtime: {e}"));
-        let libs = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT | StdLib::BUFFER;
+    pub(crate) fn new(
+        rules: &Arc<RuleSet>,
+        limits: Limits,
+        testing: bool,
+    ) -> Result<Vm, EvalError> {
+        let start = |e: LuaError| {
+            EvalError::new(
+                ErrorCode::RuleError,
+                format!("could not start the rule runtime: {e}"),
+            )
+        };
+        let libs = StdLib::TABLE
+            | StdLib::STRING
+            | StdLib::MATH
+            | StdLib::UTF8
+            | StdLib::BIT
+            | StdLib::BUFFER;
         let lua = Lua::new_with(libs, LuaOptions::new()).map_err(start)?;
-        let vm = Vm { lua, rules: rules.clone(), limits, tripped: Rc::new(Cell::new(None)) };
+        let vm = Vm {
+            lua,
+            rules: rules.clone(),
+            limits,
+            tripped: Rc::new(Cell::new(None)),
+        };
         vm.install(testing).map_err(start)?;
         vm.arm();
         Ok(vm)
@@ -98,7 +138,13 @@ impl Vm {
             let limits = self.limits;
             let call = lua.create_function(move |lua, (path, input): (String, LuaValue)| {
                 let Some(rule) = rules.rule_at(&path) else {
-                    return Ok((false, LuaValue::String(lua.create_string(encode(&EvalError::new(ErrorCode::RuleNotFound, path)))?)));
+                    return Ok((
+                        false,
+                        LuaValue::String(lua.create_string(encode(&EvalError::new(
+                            ErrorCode::RuleNotFound,
+                            path,
+                        )))?),
+                    ));
                 };
                 match call_in(lua, &rules, &rule, limits, Input::Lua(input)) {
                     Ok(output) => Ok((true, to_lua(lua, &output)?)),
@@ -141,7 +187,14 @@ impl Vm {
 
     /// Check the input, call the rule, check and convert what it returns.
     pub(crate) fn call_rule(&self, rule: &RuleInfo, input: &Json) -> Result<Json, EvalError> {
-        call_in(&self.lua, &self.rules, rule, self.limits, Input::Json(input)).map_err(|e| self.reclassify(e))
+        call_in(
+            &self.lua,
+            &self.rules,
+            rule,
+            self.limits,
+            Input::Json(input),
+        )
+        .map_err(|e| self.reclassify(e))
     }
 
     /// Turn a Luau error into an [`EvalError`], noticing tripped limits.
@@ -167,7 +220,13 @@ enum Input<'a> {
     Lua(LuaValue),
 }
 
-fn call_in(lua: &Lua, rules: &Arc<RuleSet>, rule: &RuleInfo, limits: Limits, input: Input<'_>) -> Result<Json, EvalError> {
+fn call_in(
+    lua: &Lua,
+    rules: &Arc<RuleSet>,
+    rule: &RuleInfo,
+    limits: Limits,
+    input: Input<'_>,
+) -> Result<Json, EvalError> {
     let types = &rule.types;
     let input: Json = match input {
         Input::Json(json) => {
@@ -189,7 +248,10 @@ fn call_in(lua: &Lua, rules: &Arc<RuleSet>, rule: &RuleInfo, limits: Limits, inp
     let result = (|| -> mlua::Result<LuaValue> {
         let entry = load_module(lua, rules, &rule.path)?;
         let LuaValue::Function(func) = entry else {
-            return Err(LuaError::runtime(format!("{} must return a function", rule.path)));
+            return Err(LuaError::runtime(format!(
+                "{} must return a function",
+                rule.path
+            )));
         };
         func.call::<LuaValue>(to_lua(lua, &input)?)
     })();
@@ -200,14 +262,21 @@ fn call_in(lua: &Lua, rules: &Arc<RuleSet>, rule: &RuleInfo, limits: Limits, inp
         Some(json) if violations.is_empty() => Ok(json),
         _ => Err(EvalError::with_violations(
             ErrorCode::InvalidOutput,
-            format!("{} returned something its Output type does not allow", rule.name),
+            format!(
+                "{} returned something its Output type does not allow",
+                rule.name
+            ),
             violations,
         )),
     }
 }
 
 fn invalid_input(rule: &RuleInfo, violations: Vec<Violation>) -> EvalError {
-    EvalError::with_violations(ErrorCode::InvalidInput, format!("the input does not match the Input type of {}", rule.name), violations)
+    EvalError::with_violations(
+        ErrorCode::InvalidInput,
+        format!("the input does not match the Input type of {}", rule.name),
+        violations,
+    )
 }
 
 /// Run a module once and cache what it returns, the way `require` does.
@@ -222,7 +291,9 @@ fn load_module(lua: &Lua, rules: &Arc<RuleSet>, path: &str) -> mlua::Result<LuaV
         return Err(LuaError::runtime(format!("circular require of {path}")));
     }
     let Some(bytecode) = rules.bytecode.get(path) else {
-        return Err(LuaError::runtime(format!("no module {path} in the rules directory")));
+        return Err(LuaError::runtime(format!(
+            "no module {path} in the rules directory"
+        )));
     };
     loading.raw_set(path, true)?;
 
@@ -251,7 +322,11 @@ fn load_module(lua: &Lua, rules: &Arc<RuleSet>, path: &str) -> mlua::Result<LuaV
         .set_mode(ChunkMode::Binary)
         .set_environment(env)
         .call(())?;
-    let stored = if value.is_nil() { LuaValue::Boolean(true) } else { value.clone() };
+    let stored = if value.is_nil() {
+        LuaValue::Boolean(true)
+    } else {
+        value.clone()
+    };
     loaded.raw_set(path, stored)?;
     loading.raw_set(path, LuaValue::Nil)?;
     Ok(value)
@@ -261,7 +336,9 @@ fn load_module(lua: &Lua, rules: &Arc<RuleSet>, path: &str) -> mlua::Result<LuaV
 /// `./` or `../` and leaves out the `.luau` extension.
 pub(crate) fn resolve(from: &str, spec: &str) -> Result<String, String> {
     if !(spec.starts_with("./") || spec.starts_with("../")) {
-        return Err(format!("require(\"{spec}\"): paths must start with ./ or ../"));
+        return Err(format!(
+            "require(\"{spec}\"): paths must start with ./ or ../"
+        ));
     }
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
@@ -281,10 +358,16 @@ pub(crate) fn resolve(from: &str, spec: &str) -> Result<String, String> {
 
 fn tripped_error(trip: Trip, limits: Limits) -> EvalError {
     match trip {
-        Trip::Steps => EvalError::new(ErrorCode::ExecutionLimitExceeded, format!("the rule ran past its limit of {} steps", limits.max_steps)),
+        Trip::Steps => EvalError::new(
+            ErrorCode::ExecutionLimitExceeded,
+            format!("the rule ran past its limit of {} steps", limits.max_steps),
+        ),
         Trip::Time => EvalError::new(
             ErrorCode::ExecutionLimitExceeded,
-            format!("the rule ran past its time limit of {} ms", limits.timeout.as_millis()),
+            format!(
+                "the rule ran past its time limit of {} ms",
+                limits.timeout.as_millis()
+            ),
         ),
     }
 }
@@ -294,7 +377,13 @@ fn classify(error: &LuaError, tripped: Option<Trip>, limits: Limits) -> EvalErro
         return tripped_error(trip, limits);
     }
     if matches!(root_cause(error), LuaError::MemoryError(_)) {
-        return EvalError::new(ErrorCode::MemoryLimitExceeded, format!("the rule tried to use more than {} bytes of memory", limits.max_memory_bytes));
+        return EvalError::new(
+            ErrorCode::MemoryLimitExceeded,
+            format!(
+                "the rule tried to use more than {} bytes of memory",
+                limits.max_memory_bytes
+            ),
+        );
     }
     let message = message(error);
     if message.contains("bree: execution limit exceeded") {
@@ -315,14 +404,22 @@ pub(crate) fn message(error: &LuaError) -> String {
         LuaError::RuntimeError(m) | LuaError::SyntaxError { message: m, .. } => m.clone(),
         other => other.to_string(),
     };
-    text.split("\nstack traceback:").next().unwrap_or_default().trim().to_string()
+    text.split("\nstack traceback:")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// The string form of an error, as `__bree_call` hands it to Luau.
 pub(crate) fn encode(e: &EvalError) -> String {
     let (field, message) = match e.violations.first() {
         Some(v) if e.code == ErrorCode::InvalidInput || e.code == ErrorCode::InvalidOutput => {
-            let more = if e.violations.len() > 1 { format!(" (and {} more)", e.violations.len() - 1) } else { String::new() };
+            let more = if e.violations.len() > 1 {
+                format!(" (and {} more)", e.violations.len() - 1)
+            } else {
+                String::new()
+            };
             (v.field.clone(), format!("{}{more}", v.message))
         }
         _ => (String::new(), e.message.clone()),
@@ -338,9 +435,22 @@ pub(crate) fn decode(message: &str) -> Option<EvalError> {
     let field = parts.next()?.to_string();
     let text = parts.next()?.to_string();
     Some(match code {
-        ErrorCode::InvalidInput | ErrorCode::InvalidOutput if !field.is_empty() || !text.is_empty() => {
-            let summary = if code == ErrorCode::InvalidInput { "the input was rejected" } else { "the output was rejected" };
-            EvalError::with_violations(code, summary, vec![Violation { field, message: text }])
+        ErrorCode::InvalidInput | ErrorCode::InvalidOutput
+            if !field.is_empty() || !text.is_empty() =>
+        {
+            let summary = if code == ErrorCode::InvalidInput {
+                "the input was rejected"
+            } else {
+                "the output was rejected"
+            };
+            EvalError::with_violations(
+                code,
+                summary,
+                vec![Violation {
+                    field,
+                    message: text,
+                }],
+            )
         }
         _ => EvalError::new(code, text),
     })
@@ -360,8 +470,14 @@ mod tests {
 
     #[test]
     fn resolves_relative_requires_like_luau() {
-        assert_eq!(resolve("shipping/eligibility.luau", "./lanes").unwrap(), "shipping/lanes.luau");
-        assert_eq!(resolve("shipping/eligibility.luau", "../shared/money").unwrap(), "shared/money.luau");
+        assert_eq!(
+            resolve("shipping/eligibility.luau", "./lanes").unwrap(),
+            "shipping/lanes.luau"
+        );
+        assert_eq!(
+            resolve("shipping/eligibility.luau", "../shared/money").unwrap(),
+            "shared/money.luau"
+        );
         assert!(resolve("eligibility.luau", "../x").is_err());
         assert!(resolve("eligibility.luau", "lanes").is_err());
     }

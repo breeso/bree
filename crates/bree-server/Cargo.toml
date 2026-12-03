@@ -1,6 +1,6 @@
 [package]
 name = "bree-server"
-description = "The Bree HTTP API: evaluate policies from any language."
+description = "The Bree HTTP API: evaluate Luau business rules from any language."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

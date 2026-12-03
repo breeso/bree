@@ -10,7 +10,12 @@ fn the_example_rules_type_check_and_pass_their_tests() {
         eprintln!("problem: {p}");
     }
     for t in &report.tests {
-        eprintln!("{} {} :: {:?}", if t.passed() { "ok  " } else { "FAIL" }, t.name, t.failure);
+        eprintln!(
+            "{} {} :: {:?}",
+            if t.passed() { "ok  " } else { "FAIL" },
+            t.name,
+            t.failure
+        );
     }
     assert!(report.ok());
     assert_eq!(report.tests.len(), 8);

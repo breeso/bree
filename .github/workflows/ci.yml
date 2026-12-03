@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -13,7 +12,7 @@ env:
 
 jobs:
   check:
-    name: Build, check policies, test
+    name: Build, check rules, test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -21,25 +20,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.99"
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            examples/typed-but-wrong
 
-      - name: Install the pinned Luau checker
-        run: echo "BREE_LUAU_ANALYZE=$(bash scripts/install-luau.sh)" >> "$GITHUB_ENV"
+      - name: Formatting
+        run: cargo fmt --all --check
 
       - name: Build everything, including the Laravel Rust example
         run: cargo build --workspace --locked
 
-      - name: Check the policies (contracts, generated types, Luau types, fixtures)
+      - name: Check the example rules (types and tests)
         run: |
-          target/debug/bree check
-          target/debug/bree --policies examples/getting-started/policies check
+          target/debug/bree --rules examples/laravel-rust/rules check
+          target/debug/bree --rules crates/bree/tests/rules check
 
-      - name: Generated files are up to date
-        run: |
-          target/debug/bree gen --check
-          target/debug/bree --policies examples/getting-started/policies gen --check
-          target/debug/bree bindings --policy shipment_eligibility --lang rust --out examples/laravel-rust/src/shipment_eligibility.rs --check
-
-      - name: Test (engine, conformance, CLI, Laravel Rust example, typed-but-wrong)
+      - name: Test (engine, macro, CLI, HTTP API, Laravel Rust example)
         run: cargo test --workspace --locked
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: A rule that type checks but fails a test does not compile
+        run: bash scripts/typed-but-wrong.sh

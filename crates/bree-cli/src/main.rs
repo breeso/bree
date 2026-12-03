@@ -142,7 +142,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Gen { check } => {
             let changed = bree::generate_types(&root, check).map_err(|e| e.to_string())?;
             for path in &changed {
-                println!("{} {}", if check { "stale:" } else { "wrote" }, path.display());
+                println!("{} {}", if check { "stale:" } else { "wrote" }, path.display().to_string().replace('\\', "/"));
             }
             if check && !changed.is_empty() {
                 eprintln!("generated types are out of date; run `bree gen`");

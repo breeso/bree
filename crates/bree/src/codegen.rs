@@ -141,11 +141,38 @@ pub fn pascal(s: &str) -> String {
         .collect()
 }
 
+/// The name of an array's items: `ServiceLimits` -> `ServiceLimit`,
+/// `Boxes` -> `Box`, `Categories` -> `Category`. A name that does not look
+/// plural gets `Item`: `Data` -> `DataItem`.
 fn singular(name: &str) -> String {
-    if name.len() > 3 && name.ends_with('s') && !name.ends_with("ss") {
-        name[..name.len() - 1].to_string()
-    } else {
-        format!("{name}Item")
+    let stem = |suffix: &str| &name[..name.len() - suffix.len()];
+    if name.len() > 4 && name.ends_with("ies") {
+        return format!("{}y", stem("ies"));
+    }
+    for suffix in ["sses", "shes", "ches", "xes", "zes"] {
+        if name.len() > suffix.len() + 1 && name.ends_with(suffix) {
+            return stem("es").to_string();
+        }
+    }
+    if name.len() > 3 && name.ends_with('s') && !name.ends_with("ss") && !name.ends_with("us") {
+        return stem("s").to_string();
+    }
+    format!("{name}Item")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::singular;
+
+    #[test]
+    fn singular_names_for_array_items() {
+        assert_eq!(singular("InputServiceLimits"), "InputServiceLimit");
+        assert_eq!(singular("InputBoxes"), "InputBox");
+        assert_eq!(singular("InputCategories"), "InputCategory");
+        assert_eq!(singular("InputAddresses"), "InputAddress");
+        assert_eq!(singular("InputMatches"), "InputMatch");
+        assert_eq!(singular("InputStatus"), "InputStatusItem");
+        assert_eq!(singular("InputData"), "InputDataItem");
     }
 }
 

@@ -1,0 +1,20 @@
+[package]
+name = "bree"
+description = "Bree engine: evaluate Luau business rules against typed JSON Schema contracts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+mlua.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]

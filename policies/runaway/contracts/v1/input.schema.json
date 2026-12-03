@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Which way to misbehave.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode"],
+  "properties": {
+    "mode": {
+      "title": "Mode",
+      "description": "spin loops forever; allocate grows memory forever.",
+      "type": "string",
+      "enum": ["spin", "allocate"]
+    }
+  }
+}

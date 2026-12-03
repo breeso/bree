@@ -1,0 +1,24 @@
+[package]
+name = "bree-cli"
+description = "The bree command: check, run and serve Luau business rules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "bree"
+path = "src/main.rs"
+
+[dependencies]
+bree.workspace = true
+bree-server.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

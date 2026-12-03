@@ -1,0 +1,8 @@
+{
+  "active_revision": "r1",
+  "limits": {
+    "max_steps": 100000,
+    "max_memory_bytes": 8388608,
+    "timeout_ms": 250
+  }
+}

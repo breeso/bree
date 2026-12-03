@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Never returned: the policy always hits a limit first.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["done"],
+  "properties": {
+    "done": { "type": "boolean" }
+  }
+}

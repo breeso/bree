@@ -1,0 +1,41 @@
+{
+  "description": "A standard parcel on a served lane, under the weight limit.",
+  "input": {
+    "origin_postal_prefix": "M5V",
+    "destination_postal_prefix": "H2X",
+    "weight_grams": 1200,
+    "service": "standard",
+    "service_limits": [
+      {
+        "service": "standard",
+        "max_weight_grams": 30000,
+        "origin_prefixes": [
+          "M",
+          "K"
+        ],
+        "destination_prefixes": [
+          "H",
+          "M",
+          "K"
+        ]
+      },
+      {
+        "service": "express",
+        "max_weight_grams": 30000,
+        "origin_prefixes": [
+          "M"
+        ],
+        "destination_prefixes": [
+          "H",
+          "M"
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "output": {
+      "eligible": true,
+      "reason": "eligible"
+    }
+  }
+}

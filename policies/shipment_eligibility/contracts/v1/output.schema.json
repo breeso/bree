@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Whether the parcel can ship with the requested service, and why.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eligible", "reason"],
+  "properties": {
+    "eligible": {
+      "description": "True when the parcel can ship with the requested service.",
+      "type": "boolean"
+    },
+    "reason": {
+      "title": "Reason",
+      "description": "A stable reason code. Applications branch on this, never on message text.",
+      "type": "string",
+      "enum": ["eligible", "overweight", "unsupported_lane", "service_unavailable"]
+    }
+  }
+}

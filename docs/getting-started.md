@@ -62,7 +62,7 @@ Every decision names the revision that made it and a digest of that revision's c
 
 ## Write a policy
 
-This section builds a `free_shipping` policy in a new directory. Run it anywhere; `bree` looks for a `policies/` directory in the current directory, or wherever `--policies` or `BREE_POLICIES` points.
+This section builds a `free_shipping` policy in a new directory. The finished policy is in [`examples/getting-started`](../examples/getting-started/policies/free_shipping). Run it anywhere; `bree` looks for a `policies/` directory in the current directory, or wherever `--policies` or `BREE_POLICIES` points.
 
 ### 1. Describe the policy
 

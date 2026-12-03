@@ -192,7 +192,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(v) => v,
                 Err(e) => {
                     let error = bree::EvalError::new(bree::ErrorCode::InvalidRequest, format!("the input is not JSON: {e}"));
-                    println!("{}", serde_json::json!({ "error": error }));
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "error": error })).map_err(|e| e.to_string())?);
                     return Ok(ExitCode::from(2));
                 }
             };

@@ -1,6 +1,6 @@
 [package]
 name = "bree"
-description = "Bree engine: evaluate Luau business rules against typed JSON Schema contracts."
+description = "Business rules in Luau: type checked and tested when your Rust application compiles, evaluated in a sandbox."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,13 +9,10 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
-mlua.workspace = true
+bree-core.workspace = true
+bree-macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-regex.workspace = true
-thiserror.workspace = true
-sha2.workspace = true
-tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

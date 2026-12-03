@@ -1,0 +1,24 @@
+[package]
+name = "bree-core"
+description = "The Bree engine: load, type check, test and evaluate Luau business rules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+mlua.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+luau-analysis.workspace = true
+luau-common.workspace = true
+luau-config.workspace = true
+luau-syntax.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

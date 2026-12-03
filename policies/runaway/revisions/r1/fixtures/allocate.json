@@ -1,5 +1,0 @@
-{
-  "description": "Unbounded allocation stops at the memory limit.",
-  "input": { "mode": "allocate" },
-  "expect": { "error": "memory_limit_exceeded" }
-}

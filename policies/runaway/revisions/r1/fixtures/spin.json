@@ -1,5 +1,0 @@
-{
-  "description": "An endless loop stops at the step limit.",
-  "input": { "mode": "spin" },
-  "expect": { "error": "execution_limit_exceeded" }
-}

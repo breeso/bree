@@ -1,0 +1,15 @@
+[package]
+name = "bree-macros"
+description = "The bree::rules! macro: type check and test Luau business rules at compile time, and generate their Rust types."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+bree-core.workspace = true

@@ -1,4 +1,0 @@
-{
-  "input": { "order_total_cents": 5000, "country": "US" },
-  "expect": { "output": { "free": true } }
-}

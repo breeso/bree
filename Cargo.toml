@@ -1,7 +1,19 @@
 [workspace]
 resolver = "3"
-members = ["crates/bree", "crates/bree-server", "crates/bree-cli", "crates/bree-laravel", "examples/laravel-rust"]
-default-members = ["crates/bree", "crates/bree-server", "crates/bree-cli"]
+members = [
+    "crates/bree-core",
+    "crates/bree-macros",
+    "crates/bree",
+    # "crates/bree-server",
+    # "crates/bree-cli",
+]
+default-members = [
+    "crates/bree-core",
+    "crates/bree-macros",
+    "crates/bree",
+    # "crates/bree-server",
+    # "crates/bree-cli",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,8 +25,16 @@ homepage = "https://bree.so"
 
 [workspace.dependencies]
 bree = { path = "crates/bree", version = "0.1.0" }
+bree-core = { path = "crates/bree-core", version = "0.1.0" }
+bree-macros = { path = "crates/bree-macros", version = "0.1.0" }
 bree-server = { path = "crates/bree-server", version = "0.1.0" }
 mlua = { version = "0.12.3", features = ["luau"] }
+# The Luau type checker, in Rust. Pinned exactly: a new release can change
+# what type checks.
+luau-analysis = "=0.739.0"
+luau-common = "=0.739.0"
+luau-config = "=0.739.0"
+luau-syntax = "=0.739.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
@@ -24,3 +44,4 @@ tempfile = "3"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 clap = { version = "4", features = ["derive", "env"] }
+proc-macro2 = "1"

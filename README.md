@@ -3,14 +3,18 @@
 <h3 align="center">Business rules in Luau, type checked and tested when your Rust or Go application builds.</h3>
 
 <p align="center">
+  <a href="https://bree.so"><b>bree.so</b></a> ·
   <a href="docs/getting-started.md"><b>Getting started</b></a> ·
   <a href="docs/rules.md"><b>Writing rules</b></a> ·
-  <a href="docs/guarantees.md"><b>Guarantees</b></a> ·
-  <a href="https://github.com/breeso/bree-go"><b>Go</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
+  <a href="https://github.com/breeso/bree-go"><b>Go</b></a>
 </p>
 
-<br>
+<p align="center">
+  <a href="https://github.com/breeso/bree/actions/workflows/ci.yml"><img src="https://github.com/breeso/bree/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
+A rule is a Luau file with its own `Input` and `Output` types:
 
 ```lua
 --!strict
@@ -36,9 +40,11 @@ return function(input: Input): Output
 end
 ```
 
+Its tests sit beside it in `free_shipping.test.luau`. Your application calls it with types generated from the rule:
+
 ```rust
 mod rules {
-    bree::rules!("rules");
+    bree::rules!("rules"); // type checks the rules and runs their tests, at compile time
 }
 use rules::free_shipping::{self, Country, Input};
 
@@ -47,191 +53,79 @@ let decision = free_shipping::decide(&engine, &Input { order_total_cents: 8_000,
 assert!(decision.output.free);
 ```
 
-<p align="center"><sub>The rule <code>bree init</code> writes, called from Rust with the types generated from it. <a href="docs/getting-started.md">Getting started</a> walks through it.</sub></p>
+If the rule has a typo, returns the wrong shape, or fails a test, `cargo build` fails and names the file and line. Go gets the same from `go generate`.
 
-## What is Bree?
+## Try it
 
-Bree keeps the rules that change often (eligibility, limits, pricing tiers, approvals) out of your application code and in small Luau files next to it. Each rule declares its `Input` and `Output` types and has its tests in a file beside it. When your application builds, Bree type checks every rule, runs every test, and generates Rust or Go types from the Luau, so a broken rule fails the build the same way broken code does.
-
-Rules evaluate in your own process, in a sandbox, in about 0.14 ms. There is no server to run. Git is the history: a rule changes the way code does, through a commit and a review. Bree decides; it does not store data, fetch it, or act on a decision.
-
-<table>
-<tr>
-<td width="50%" valign="middle">
-
-### A wrong rule does not compile
-
-`bree::rules!` checks the rules while your crate compiles. A misspelled field, an output of the wrong shape, or a failing test is a compile error that names the file and line. Rust code that uses a field the rule no longer has fails too, because its types come from the rule.
-
-[What each check guarantees →](docs/guarantees.md)
-
-</td>
-<td width="50%">
-
-```text
-error: rules/free_shipping.luau:22: Key 'order_totl_cents' not found in table 'Input'
- --> src\main.rs:2:5
-  |
-2 |     bree::rules!("rules");
-  |     ^^^^^^^^^^^^^^^^^^^^^
-```
-
-```text
-error[E0560]: struct `Input` has no field named `order_total`
-  --> src\main.rs:11:9
-   |
-11 |         order_total: 8_000,
-   |         ^^^^^^^^^^^ `Input` does not have this field
-```
-
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-```lua
--- rules/free_shipping.test.luau, line 4
-test("US orders ship free from $50", function()
-	expect(free_shipping({ order_total_cents = 5000, country = "US" })).toEqual({ free = true })
-end)
-```
-
-```text
-error: rules/free_shipping.test.luau:5: test "US orders ship free from $50" failed
-           expected { free = true }
-                got { free = false }
-```
-
-</td>
-<td width="50%" valign="middle">
-
-### Tests live next to the rule
-
-A rule that type checks can still be wrong. Its tests, in `free_shipping.test.luau`, run with `bree check`, with `cargo build`, with `go generate`, and every time an application loads the rules. Tests are type checked too, so a test cannot expect a value the rule could never return.
-
-[Tests →](docs/testing.md)
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="middle">
-
-### In your process, for Rust and Go
-
-Rust applications embed the engine as a crate, with a service provider for [Laravel Rust](docs/laravel-rust.md). Go applications link the same engine through cgo with [bree-go](https://github.com/breeso/bree-go), with a package for Laravel Go. Every call checks its input and output against the rule's types and runs under step, memory and time limits.
-
-[The runtime →](docs/runtime.md)
-
-</td>
-<td width="50%">
-
-```go
-d, err := rules.ShipmentEligibility.Decide(engine, rules.ShipmentEligibilityInput{
-	WeightGrams: 2500,
-	Service:     rules.ShipmentEligibilityServiceStandard,
-	// ...
-})
-if err != nil {
-	return breelaravel.Fail(err) // invalid() becomes a 422 naming the field
-}
-```
-
-</td>
-</tr>
-</table>
-
-## Features
-
-<table>
-<tr>
-<td width="33%" valign="top">
-
-**Rules**
-- One Luau file per rule, folders for groups
-- Shared modules with relative `require`
-- `invalid(field, message)` to reject input
-- Comments become docs in generated code
-
-</td>
-<td width="33%" valign="top">
-
-**Types**
-- Strict Luau type checking, in-process
-- Rust structs and enums from `Input` and `Output`
-- Go types from the same rules with `bree-gen`
-- A fingerprint ties built code to the rule's types
-
-</td>
-<td width="33%" valign="top">
-
-**Tests**
-- `test` and `expect` in `*.test.luau`
-- Run on check, on build and on every load
-- Type checked like the rules they test
-- Failures show expected and actual values
-
-</td>
-</tr>
-<tr>
-<td width="33%" valign="top">
-
-**Runtime**
-- A fresh sandboxed VM per evaluation
-- No files, network, clock or randomness
-- Input and output validated on every call
-- Step, memory and time limits
-
-</td>
-<td width="33%" valign="top">
-
-**Reloading (optional)**
-- Load rules from a directory instead of the binary
-- A change is used only if it checks and passes
-- A refused change keeps the last good rules
-- Every reload, or refusal, reported to a hook
-
-</td>
-<td width="33%" valign="top">
-
-**Integrations**
-- Rust crate with typed `decide`
-- Laravel Rust service provider
-- Go and Laravel Go through cgo, no server
-- `bree serve` HTTP API for anything else
-
-</td>
-</tr>
-</table>
-
-## Built with
-
-<p>
-  <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/Luau-00A2FF?style=for-the-badge&logo=lua&logoColor=white" alt="Luau">
-  <img src="https://img.shields.io/badge/Go-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go">
-</p>
-
-## Quick start
-
-Requires Rust 1.99+ and a C++ compiler.
+Requires Rust 1.99+ and a C++ compiler. The first install builds Luau from source and takes a few minutes.
 
 ```bash
 cargo install --git https://github.com/breeso/bree bree-cli
-bree init
-bree check
+bree init     # writes an example rule, its tests, and editor types to rules/
+bree check    # type checks the rules and runs the tests
 echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
 ```
 
-Then [call the rule from Rust](docs/getting-started.md#call-it-from-rust), or from Go with [bree-go](https://github.com/breeso/bree-go).
+```console
+$ bree check
+ok   free_shipping  3 tests passed
 
-## Learn more
+1 rule, 3 tests passed
+```
+
+Now change `>=` to `>` in `rules/free_shipping.luau` and run `bree check` again:
+
+```text
+rules/free_shipping.test.luau:5: test "US orders ship free from $50" failed
+    expected { free = true }
+         got { free = false }
+
+FAIL free_shipping  1 of 3 tests failed
+
+1 rule: 2 tests passed, 1 failed
+```
+
+## Use it in your application
+
+| Your application | Start here |
+| --- | --- |
+| Rust | [Getting started](docs/getting-started.md#call-it-from-rust), then [Rust](docs/rust.md) |
+| Laravel Rust | [Laravel Rust](docs/laravel-rust.md): a service provider and an example app |
+| Go | [bree-go](https://github.com/breeso/bree-go): `go generate` checks the rules and writes Go types |
+| Laravel Go | [Laravel Go](https://github.com/breeso/bree-go/blob/main/docs/laravel-go.md): a package and an example app |
+| Anything else | [`bree serve`](docs/http-api.md): the same engine over HTTP |
+
+Rust and Go run the engine inside your process, with no server and no network hop: a decision takes about 0.14 ms.
+
+## How it works
+
+- **Types.** Bree type checks every rule and test with Luau's own type checker in strict mode, and generates Rust structs and enums, or Go types, from each rule's `Input` and `Output`. Code that uses a field the rule does not have does not compile.
+- **Tests.** `test` and `expect` in `*.test.luau`. They run with `bree check`, `cargo build`, `go generate`, and every time an application loads the rules.
+- **Constraints.** `invalid(field, message)` rejects input the types allow but the business does not. Callers get a 422-style error naming the field.
+- **Runtime.** Each call runs in a fresh sandbox with no files, network, clock or randomness, under step, memory and time limits. Input and output are checked against the rule's types on every call.
+- **History.** Rules are files in your repository, so Git is their history and review is a pull request. Every decision carries a digest of the exact source that made it.
+- **Reloading (optional).** An application can watch a rules directory. A change is used only once it type checks and its tests pass; otherwise the last good rules stay.
+
+[What each check guarantees](docs/guarantees.md), and what it does not.
+
+## Documentation
 
 | | |
-|---|---|
-| **Start** | [Getting started](docs/getting-started.md) · [Editor setup](docs/editors.md) · [The bree command](docs/cli.md) |
-| **Writing rules** | [Rules and types](docs/rules.md) · [Tests](docs/testing.md) · [What each check guarantees](docs/guarantees.md) |
-| **Running rules** | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) |
-| **Calling Bree** | [Rust](docs/rust.md) · [Laravel Rust](docs/laravel-rust.md) · [Go and Laravel Go](https://github.com/breeso/bree-go) · [HTTP API](docs/http-api.md) |
+| --- | --- |
+| Start | [Getting started](docs/getting-started.md) · [Editor setup](docs/editors.md) · [The bree command](docs/cli.md) |
+| Writing rules | [Rules and types](docs/rules.md) · [Tests](docs/testing.md) · [Guarantees](docs/guarantees.md) |
+| Running rules | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) |
+| Calling Bree | [Rust](docs/rust.md) · [Laravel Rust](docs/laravel-rust.md) · [Go and Laravel Go](https://github.com/breeso/bree-go) · [HTTP API](docs/http-api.md) |
+
+The same pages are at [bree.so/docs](https://bree.so/docs/).
+
+## Status
+
+Bree is at 0.1. It is not on crates.io yet, so depend on it from Git. Go support runs on Linux (amd64 and arm64) and builds the engine library from source. Expect breaking changes before 1.0; they will be listed in the release notes.
+
+## Contributing
+
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the layout, the checks CI runs, and how the docs are kept accurate. Report security issues privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

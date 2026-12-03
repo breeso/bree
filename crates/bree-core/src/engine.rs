@@ -529,33 +529,22 @@ fn watch(inner: Weak<Inner>, interval: Duration) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A hash of every path and file under the directory, to notice changes.
+/// A hash of the files a load would read, to notice changes. It reads the
+/// directory the way [`crate::rules::read_dir`] does, so files that are not
+/// rules (`.git`, build output, editor files) neither cost anything nor count
+/// as changes. Contents, not modification times: an edit within the same
+/// timestamp tick, or a checkout that restores old times, still counts.
 fn stamp(root: &Path) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    walk(root, &mut hasher);
-    hasher.finish()
-}
-
-fn walk(dir: &Path, hasher: &mut impl Hasher) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        path.hash(hasher);
-        if meta.is_dir() {
-            walk(&path, hasher);
-        } else {
-            // Contents, not modification times: an edit within the same
-            // timestamp tick, or a checkout that restores old times, still
-            // counts. Rules directories are small, so this is cheap.
-            std::fs::read(&path).ok().hash(hasher);
-        }
+    match crate::rules::read_dir(root) {
+        Ok(files) => files.hash(&mut hasher),
+        Err(problems) => problems
+            .iter()
+            .map(|p| (&p.file, &p.message))
+            .collect::<Vec<_>>()
+            .hash(&mut hasher),
     }
+    hasher.finish()
 }
 
 impl CheckReport {

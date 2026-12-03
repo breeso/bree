@@ -435,3 +435,58 @@ fn integer_is_spelled_int() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_cyclic_or_very_deep_output_is_an_error_not_a_crash() {
+    let rule = r#"--!strict
+export type Node = { next: Node? }
+export type Input = { mode: "cycle" | "deep" }
+export type Output = { head: Node }
+
+return function(input: Input): Output
+	local head: Node = {}
+	if input.mode == "cycle" then
+		head.next = head
+	else
+		local node = head
+		for _ = 1, 5000 do
+			local next: Node = {}
+			node.next = next
+			node = next
+		end
+	end
+	return { head = head }
+end
+"#;
+    let dir = rules(&[("linked.luau", rule)]);
+    let engine = Engine::open(dir.path()).unwrap();
+    for mode in ["cycle", "deep"] {
+        let e = engine
+            .evaluate("linked", &json!({ "mode": mode }))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidOutput, "{mode}: {e:?}");
+        assert!(
+            e.violations[0].message.contains("nested more than"),
+            "{mode}: {:?}",
+            e.violations
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_back_up_the_tree_is_read_once() {
+    let dir = rules(&[
+        ("free_shipping.luau", FREE_SHIPPING),
+        ("free_shipping.test.luau", FREE_SHIPPING_TEST),
+    ]);
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+    let engine = Engine::builder()
+        .dir(dir.path())
+        .reload_every(Duration::from_millis(10))
+        .build()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let rules: Vec<_> = engine.rules().iter().map(|r| r.name.clone()).collect();
+    assert_eq!(rules, ["free_shipping"]);
+}

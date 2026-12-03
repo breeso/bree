@@ -130,6 +130,12 @@ fn lua_kind(value: &LuaValue) -> &'static str {
     }
 }
 
+/// How deeply tables may nest in a value a rule returns. It matches the
+/// nesting limit serde_json parses by default, so every output can be read
+/// back, and it stops a cyclic table of a recursive type from recursing
+/// until the stack overflows.
+pub(crate) const MAX_DEPTH: usize = 128;
+
 /// Convert a Luau value to JSON, following the type: it tells arrays from
 /// objects and integers from numbers. Anything the type does not allow is
 /// reported, and the result is `None`.
@@ -140,6 +146,26 @@ pub(crate) fn from_lua(
     field: &str,
     out: &mut Vec<Violation>,
 ) -> Option<Json> {
+    from_lua_at(types, ty, value, field, out, 0)
+}
+
+fn from_lua_at(
+    types: &RuleTypes,
+    ty: &Ty,
+    value: &LuaValue,
+    field: &str,
+    out: &mut Vec<Violation>,
+    depth: usize,
+) -> Option<Json> {
+    if depth > MAX_DEPTH {
+        out.push(Violation {
+            field: field.to_string(),
+            message: format!(
+                "is nested more than {MAX_DEPTH} tables deep; a table that contains itself never ends"
+            ),
+        });
+        return None;
+    }
     let before = out.len();
     let mut fail = |message: String| {
         out.push(Violation {
@@ -155,7 +181,7 @@ pub(crate) fn from_lua(
     };
     let result = match (types.resolve(ty), value) {
         (Ty::Optional(_), LuaValue::Nil) => Some(Json::Null),
-        (Ty::Optional(inner), v) => return from_lua(types, inner, v, field, out),
+        (Ty::Optional(inner), v) => return from_lua_at(types, inner, v, field, out, depth),
         (Ty::Boolean, LuaValue::Boolean(b)) => Some(Json::Bool(*b)),
         (Ty::String, LuaValue::String(s)) => match s.to_str() {
             Ok(s) => Some(Json::String(s.to_string())),
@@ -199,8 +225,15 @@ pub(crate) fn from_lua(
                 for i in 1..=len {
                     let v: LuaValue = t.raw_get(i).unwrap_or(LuaValue::Nil);
                     items.push(
-                        from_lua(types, item, &v, &join(field, &(i - 1).to_string()), out)
-                            .unwrap_or(Json::Null),
+                        from_lua_at(
+                            types,
+                            item,
+                            &v,
+                            &join(field, &(i - 1).to_string()),
+                            out,
+                            depth + 1,
+                        )
+                        .unwrap_or(Json::Null),
                     );
                 }
                 Some(Json::Array(items))
@@ -212,7 +245,9 @@ pub(crate) fn from_lua(
                 match pair {
                     Ok((LuaValue::String(k), v)) => {
                         let k = k.to_string_lossy().to_string();
-                        if let Some(v) = from_lua(types, item, &v, &join(field, &k), out) {
+                        if let Some(v) =
+                            from_lua_at(types, item, &v, &join(field, &k), out, depth + 1)
+                        {
                             map.insert(k, v);
                         }
                     }
@@ -241,7 +276,7 @@ pub(crate) fn from_lua(
                 if v.is_nil() {
                     continue;
                 }
-                if let Some(json) = from_lua(types, &f.ty, &v, &path, out) {
+                if let Some(json) = from_lua_at(types, &f.ty, &v, &path, out, depth + 1) {
                     map.insert(f.name.clone(), json);
                 }
             }

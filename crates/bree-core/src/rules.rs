@@ -71,7 +71,8 @@ pub fn read_dir(root: &Path) -> Result<BTreeMap<String, String>, Vec<Problem>> {
     }
     let mut files = BTreeMap::new();
     let mut problems = Vec::new();
-    walk(root, "", &mut files, &mut problems);
+    let mut seen = std::collections::HashSet::new();
+    walk(root, "", &mut seen, &mut files, &mut problems);
     if problems.is_empty() {
         Ok(files)
     } else {
@@ -82,9 +83,17 @@ pub fn read_dir(root: &Path) -> Result<BTreeMap<String, String>, Vec<Problem>> {
 fn walk(
     dir: &Path,
     prefix: &str,
+    seen: &mut std::collections::HashSet<std::path::PathBuf>,
     files: &mut BTreeMap<String, String>,
     problems: &mut Vec<Problem>,
 ) {
+    // Symlinked folders are followed, but each real folder is read once, so
+    // a link that points back up the tree ends instead of looping.
+    if let Ok(real) = std::fs::canonicalize(dir)
+        && !seen.insert(real)
+    {
+        return;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
@@ -109,7 +118,7 @@ fn walk(
         };
         let path = entry.path();
         if path.is_dir() {
-            walk(&path, &rel, files, problems);
+            walk(&path, &rel, seen, files, problems);
         } else if name.ends_with(".luau") && !name.ends_with(".d.luau") {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {

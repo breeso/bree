@@ -7,7 +7,7 @@ Every integration, from the Rust API to Laravel Go to `bree serve`, evaluates th
 1. The input, as JSON, is checked against the rule's `Input` type. Every problem is collected, not just the first.
 2. A fresh Luau VM is created for this call, with the [sandboxed globals](rules.md#what-a-rule-can-use) and the rule's precompiled bytecode. Nothing is shared with any other call, so one evaluation cannot affect the next.
 3. The rule runs under the step, memory and time limits.
-4. The output is checked against the rule's `Output` type and converted back to JSON.
+4. The output is checked against the rule's `Output` type and converted back to JSON. Tables may nest up to 128 deep, so a table of a recursive type that contains itself is an error rather than an endless value.
 
 The result is a decision:
 

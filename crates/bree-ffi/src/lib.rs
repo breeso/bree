@@ -90,8 +90,10 @@ fn problems_json(problems: &[Problem]) -> Value {
     json!({ "problems": problems, "message": LoadError(problems.to_vec()).to_string() })
 }
 
-fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+/// Run `f`, turning a panic into `fallback()`. The fallback is built only when
+/// there is a panic: an eagerly built string would leak on every call.
+fn guard<T>(fallback: impl FnOnce() -> T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| fallback())
 }
 
 fn panic_error() -> *mut c_char {
@@ -137,9 +139,11 @@ pub unsafe extern "C" fn bree_open(
         std::ptr::null_mut()
     };
     let result = guard(
-        Err(
-            json!({ "problems": [], "message": "the engine panicked while loading; this is a bug in Bree" }),
-        ),
+        || {
+            Err(
+                json!({ "problems": [], "message": "the engine panicked while loading; this is a bug in Bree" }),
+            )
+        },
         || {
             let text = unsafe { str_in(options, "options") }
                 .map_err(|m| json!({ "problems": [], "message": m }))?
@@ -229,7 +233,7 @@ pub unsafe extern "C" fn bree_evaluate(
     input: *const u8,
     input_len: usize,
 ) -> *mut c_char {
-    guard(panic_error(), || {
+    guard(panic_error, || {
         let engine = unsafe { &*engine };
         let result = (|| {
             let rule = unsafe { str_in(rule, "the rule name") }
@@ -263,10 +267,13 @@ pub unsafe extern "C" fn bree_evaluate(
 /// `engine` came from [`bree_open`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bree_rules(engine: *const BreeEngine) -> *mut c_char {
-    guard(string_out(&json!([])), || {
-        let engine = unsafe { &*engine };
-        string_out(&serde_json::to_value(engine.engine.rules()).unwrap_or(Value::Null))
-    })
+    guard(
+        || string_out(&json!([])),
+        || {
+            let engine = unsafe { &*engine };
+            string_out(&serde_json::to_value(engine.engine.rules()).unwrap_or(Value::Null))
+        },
+    )
 }
 
 /// Take the reload events since the last call, oldest first:
@@ -276,11 +283,15 @@ pub unsafe extern "C" fn bree_rules(engine: *const BreeEngine) -> *mut c_char {
 /// `engine` came from [`bree_open`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bree_take_events(engine: *const BreeEngine) -> *mut c_char {
-    guard(string_out(&json!([])), || {
-        let engine = unsafe { &*engine };
-        let events = std::mem::take(&mut *engine.events.lock().unwrap_or_else(|e| e.into_inner()));
-        string_out(&Value::Array(events))
-    })
+    guard(
+        || string_out(&json!([])),
+        || {
+            let engine = unsafe { &*engine };
+            let events =
+                std::mem::take(&mut *engine.events.lock().unwrap_or_else(|e| e.into_inner()));
+            string_out(&Value::Array(events))
+        },
+    )
 }
 
 /// Type check rule sources and run their tests, as `bree check` does.
@@ -292,9 +303,11 @@ pub unsafe extern "C" fn bree_take_events(engine: *const BreeEngine) -> *mut c_c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bree_check(files: *const c_char) -> *mut c_char {
     guard(
-        string_out(
-            &json!({ "ok": false, "problems": [{ "file": "", "line": null, "message": "the checker panicked; this is a bug in Bree" }] }),
-        ),
+        || {
+            string_out(
+                &json!({ "ok": false, "problems": [{ "file": "", "line": null, "message": "the checker panicked; this is a bug in Bree" }] }),
+            )
+        },
         || {
             #[derive(Deserialize)]
             struct Request {
@@ -352,9 +365,11 @@ pub unsafe extern "C" fn bree_check(files: *const c_char) -> *mut c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bree_generate_go(options: *const c_char) -> *mut c_char {
     guard(
-        string_out(
-            &json!({ "problems": [], "message": "the generator panicked; this is a bug in Bree" }),
-        ),
+        || {
+            string_out(
+                &json!({ "problems": [], "message": "the generator panicked; this is a bug in Bree" }),
+            )
+        },
         || {
             let options: Result<GenerateOptions, String> = unsafe { str_in(options, "options") }
                 .and_then(|t| {

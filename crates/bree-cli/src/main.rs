@@ -23,8 +23,10 @@ struct Cli {
 enum Command {
     /// Validate contracts, generated types, Luau types and fixtures. Exits 1 on any error.
     Check {
+        /// Only check this policy.
         #[arg(long)]
         policy: Option<String>,
+        /// Only check this revision of `--policy`.
         #[arg(long, requires = "policy")]
         revision: Option<String>,
         #[command(flatten)]
@@ -41,6 +43,7 @@ enum Command {
     },
     /// Generate typed Rust or Go bindings for one contract.
     Bindings {
+        /// The policy whose contract to generate bindings for.
         #[arg(long)]
         policy: String,
         /// Contract version (default: the newest).
@@ -60,12 +63,15 @@ enum Command {
     },
     /// Evaluate a policy once and print the decision as JSON.
     Run {
+        /// The policy to evaluate.
         policy: String,
         /// Input JSON file, or - for stdin.
         #[arg(long, default_value = "-")]
         input: String,
+        /// Evaluate this revision instead of the active one.
         #[arg(long)]
         revision: Option<String>,
+        /// Fail with contract_mismatch unless the revision implements this contract version.
         #[arg(long)]
         contract_version: Option<u32>,
     },
@@ -79,7 +85,9 @@ enum Command {
     },
     /// Make a revision the active one, after checking it.
     Activate {
+        /// The policy to change.
         policy: String,
+        /// The revision to make active.
         revision: String,
         /// Allow a revision that implements a different contract version.
         #[arg(long)]

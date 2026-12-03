@@ -10,6 +10,6 @@ homepage.workspace = true
 
 [dependencies]
 bree.workspace = true
-laravel-rust = { version = "=0.1.4", default-features = false }
+laravel-rust = { version = "0.1.4", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

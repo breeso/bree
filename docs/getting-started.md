@@ -10,6 +10,8 @@ Requires Rust 1.99 or newer and a C++ compiler. Bree builds the Luau VM and the 
 cargo install --git https://github.com/breeso/bree bree-cli
 ```
 
+While `breeso/bree` is private, let Cargo use your Git credentials: `export CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+
 ## Start a rules directory
 
 In your project:

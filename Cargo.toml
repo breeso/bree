@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/bree", "crates/bree-server", "crates/bree-cli"]
+members = ["crates/bree", "crates/bree-server", "crates/bree-cli", "crates/bree-laravel", "examples/laravel-rust"]
+default-members = ["crates/bree", "crates/bree-server", "crates/bree-cli"]
 
 [workspace.package]
 version = "0.1.0"

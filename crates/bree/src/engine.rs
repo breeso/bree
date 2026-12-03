@@ -221,6 +221,13 @@ impl Engine {
     pub fn decide<C: Contract>(&self, input: &C::Input) -> Result<Decision<C::Output>, EvalError> {
         let input = serde_json::to_value(input)
             .map_err(|e| EvalError::new(ErrorCode::InvalidRequest, format!("could not serialize the input: {e}")))?;
+        self.decide_value::<C>(input)
+    }
+
+    /// Like [`Engine::decide`], for input that has not been parsed yet, such
+    /// as a request body. The contract validates it, so malformed input comes
+    /// back as `invalid_input` with every violation listed.
+    pub fn decide_value<C: Contract>(&self, input: Json) -> Result<Decision<C::Output>, EvalError> {
         let request = Request { policy: C::POLICY.to_string(), input, revision: None, contract_version: Some(C::VERSION) };
         let evaluation = self.evaluate_request(&request)?;
         let output = serde_json::from_value(evaluation.output).map_err(|e| {

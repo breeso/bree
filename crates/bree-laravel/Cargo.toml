@@ -1,0 +1,15 @@
+[package]
+name = "bree-laravel"
+description = "Bree for Laravel Rust: a service provider that evaluates policies in-process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+bree.workspace = true
+laravel-rust = { version = "=0.1.4", default-features = false }
+serde.workspace = true
+serde_json.workspace = true

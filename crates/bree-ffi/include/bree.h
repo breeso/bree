@@ -19,6 +19,13 @@ extern "C" {
 
 typedef struct BreeEngine BreeEngine;
 
+/*
+ * The version of Bree this header belongs to. A program compares it with
+ * bree_version() before using the library, since a library built from
+ * another version may not match these declarations.
+ */
+#define BREE_VERSION "0.1.0"
+
 /* The library version, such as "0.1.0". Static: do not free. */
 const char *bree_version(void);
 
@@ -47,7 +54,7 @@ void bree_close(BreeEngine *engine);
  * fingerprint, the call is refused with types_mismatch unless the rule's
  * Input and Output types still have that fingerprint.
  *
- * Returns {"rule", "digest", "output"}
+ * Returns {"rule", "digest", "fingerprint", "output"}
  *      or {"error": {"code", "message", "violations"?: [{"field", "message"}]}}.
  */
 char *bree_evaluate(const BreeEngine *engine, const char *rule, const char *fingerprint,

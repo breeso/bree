@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use bree_core::{Bundle, Engine, ErrorCode, Limits, RuleSpec, check_dir};
+use bree_core::{Bundle, Engine, ErrorCode, ExpectedRule, Limits, Manifest, RuleSpec, check_dir};
 use serde_json::json;
 
 const FREE_SHIPPING: &str = r#"--!strict
@@ -84,6 +84,13 @@ fn evaluates_with_a_digest_and_rejects_invalid_input() {
         d.digest.starts_with("sha256:") && d.digest.len() == 71,
         "{}",
         d.digest
+    );
+    // The decision names the contract it was made under, too.
+    assert_eq!(d.fingerprint, engine.rules()[0].fingerprint);
+    assert_eq!(d.fingerprint.len(), 16, "{}", d.fingerprint);
+    assert_eq!(
+        serde_json::to_value(&d).unwrap(),
+        json!({"rule": "free_shipping", "digest": d.digest, "fingerprint": d.fingerprint, "output": {"free": true}})
     );
 
     let e = engine
@@ -489,4 +496,206 @@ fn a_symlink_back_up_the_tree_is_read_once() {
     std::thread::sleep(Duration::from_millis(50));
     let rules: Vec<_> = engine.rules().iter().map(|r| r.name.clone()).collect();
     assert_eq!(rules, ["free_shipping"]);
+}
+
+fn bundle_for(name: &'static str, fingerprint: String) -> &'static Bundle {
+    Box::leak(Box::new(Bundle {
+        root: "rules",
+        sources: &[],
+        rules: Box::leak(
+            vec![RuleSpec {
+                name,
+                fingerprint: Box::leak(fingerprint.into_boxed_str()),
+            }]
+            .into_boxed_slice(),
+        ),
+    }))
+}
+
+#[test]
+fn a_manifest_says_whether_an_application_would_load_a_directory() {
+    let dir = rules(&[
+        ("free_shipping.luau", FREE_SHIPPING),
+        ("free_shipping.test.luau", FREE_SHIPPING_TEST),
+    ]);
+    let fingerprint = Engine::open(dir.path()).unwrap().rules()[0]
+        .fingerprint
+        .clone();
+    let manifest = bundle_for("free_shipping", fingerprint.clone()).expected();
+    assert_eq!(manifest.bree, bree_core::VERSION);
+    assert_eq!(
+        manifest.rules,
+        [ExpectedRule {
+            name: "free_shipping".into(),
+            fingerprint: fingerprint.clone()
+        }]
+    );
+    let text = manifest.to_json();
+    assert!(text.ends_with("}\n"), "{text}");
+    assert_eq!(Manifest::from_json(&text).unwrap(), manifest);
+    assert!(
+        Manifest::from_json("{}")
+            .unwrap_err()
+            .starts_with("not a Bree manifest")
+    );
+
+    let loaded = |dir: &Path| check_dir(dir, Limits::default()).rules.unwrap();
+
+    // A logic-only change, plus a new rule: accepted, and the new rule noted.
+    write(
+        dir.path(),
+        &[
+            (
+                "free_shipping.luau",
+                &FREE_SHIPPING.replace("CA = 7500", "CA = 6000"),
+            ),
+            (
+                "gift_wrap.luau",
+                "export type Input = { item: string }\nexport type Output = { wrap: boolean }\nreturn function(input: Input): Output return { wrap = true } end\n",
+            ),
+        ],
+    );
+    let comparison = manifest.compare(&loaded(dir.path()), "rules");
+    assert!(comparison.ok(), "{comparison:?}");
+    assert_eq!(comparison.new, ["gift_wrap"]);
+
+    // Changed types and a missing rule are not.
+    let mut wider = manifest.clone();
+    wider.rules.push(ExpectedRule {
+        name: "billing/refunds".into(),
+        fingerprint: "0000000000000000".into(),
+    });
+    let retyped =
+        FREE_SHIPPING.replace("country: Country }", "country: Country, coupon: string? }");
+    write(dir.path(), &[("free_shipping.luau", &retyped)]);
+    let comparison = wider.compare(&loaded(dir.path()), "rules");
+    assert!(!comparison.ok());
+    let shown: Vec<String> = comparison.problems.iter().map(|p| p.to_string()).collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(
+        shown[0].starts_with(&format!(
+            "rules/free_shipping.luau: changed its Input or Output types since this application was built (fingerprint {fingerprint} became "
+        )),
+        "{}",
+        shown[0]
+    );
+    assert_eq!(
+        shown[1],
+        "rules/billing/refunds.luau: is missing, but this application was built with it; restore it or rebuild the application"
+    );
+}
+
+#[test]
+fn the_decide_hook_sees_every_successful_decision() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = rules(&[
+        ("free_shipping.luau", FREE_SHIPPING),
+        ("free_shipping.test.luau", FREE_SHIPPING_TEST),
+    ]);
+    /// What the hook saw: rule, digest, fingerprint, input, output, duration.
+    type Seen = (
+        String,
+        String,
+        String,
+        serde_json::Value,
+        serde_json::Value,
+        Duration,
+    );
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let log = seen.clone();
+    let engine = Engine::builder()
+        .dir(dir.path())
+        .on_decide(move |d| {
+            log.lock().unwrap().push((
+                d.rule.to_string(),
+                d.digest.to_string(),
+                d.fingerprint.to_string(),
+                d.input.clone(),
+                d.output.clone(),
+                d.duration,
+            ));
+        })
+        .build()
+        .unwrap();
+    let input = json!({"order_total_cents": 8000, "country": "CA"});
+    let decision = engine.evaluate("free_shipping", &input).unwrap();
+    // Failed evaluations are not decisions.
+    engine
+        .evaluate(
+            "free_shipping",
+            &json!({"order_total_cents": -1, "country": "CA"}),
+        )
+        .unwrap_err();
+    engine.evaluate("nope", &input).unwrap_err();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let (rule, digest, fingerprint, got_input, output, duration) = &seen[0];
+    assert_eq!(rule, "free_shipping");
+    assert_eq!(digest, &decision.digest);
+    assert_eq!(fingerprint, &decision.fingerprint);
+    assert_eq!(got_input, &input);
+    assert_eq!(output, &json!({"free": true}));
+    assert!(*duration > Duration::ZERO && *duration < Duration::from_secs(5));
+}
+
+#[test]
+fn concurrent_reloads_take_turns() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    let dir = rules(&[
+        ("free_shipping.luau", FREE_SHIPPING),
+        ("free_shipping.test.luau", FREE_SHIPPING_TEST),
+    ]);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counter = loads.clone();
+    let engine = Engine::builder()
+        .dir(dir.path())
+        .on_reload(move |event| {
+            if let bree_core::ReloadEvent::Loaded { .. } = event {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .build()
+        .unwrap();
+    let input = json!({"order_total_cents": 6000, "country": "CA"});
+
+    for (round, threshold) in ["6000", "6500", "5500", "7000"].into_iter().enumerate() {
+        write(
+            dir.path(),
+            &[(
+                "free_shipping.luau",
+                &FREE_SHIPPING.replace("CA = 7500", &format!("CA = {threshold}")),
+            )],
+        );
+        // Several reloads at once, as when the background thread and a
+        // caller of Engine::reload notice the same change.
+        let start = Arc::new(Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let engine = engine.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    engine.reload().unwrap()
+                })
+            })
+            .collect();
+        let loaded: Vec<bool> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        // Exactly one of them loaded the change; the others found it
+        // already installed instead of loading it again.
+        assert_eq!(
+            loaded.iter().filter(|l| **l).count(),
+            1,
+            "round {round}: {loaded:?}"
+        );
+        assert_eq!(loads.load(Ordering::SeqCst), round + 1);
+        let free = 6000 >= threshold.parse::<i64>().unwrap();
+        assert_eq!(
+            engine.evaluate("free_shipping", &input).unwrap().output,
+            json!({ "free": free })
+        );
+    }
 }

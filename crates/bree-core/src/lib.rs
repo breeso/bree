@@ -18,7 +18,10 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-pub use engine::{Builder, Bundle, Decision, Engine, ReloadEvent, Rule, RuleSpec, RuleSummary};
+pub use engine::{
+    Builder, Bundle, Comparison, DecideEvent, Decision, Engine, ExpectedRule, Manifest,
+    ReloadEvent, Rule, RuleSpec, RuleSummary,
+};
 pub use error::{ErrorCode, EvalError, Violation};
 pub use rules::{RuleInfo, RuleSet};
 pub use runtime::Limits;

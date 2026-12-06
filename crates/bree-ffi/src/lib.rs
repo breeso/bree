@@ -102,7 +102,8 @@ fn panic_error() -> *mut c_char {
     )
 }
 
-/// The library version, such as `"0.1.0"`. Static: do not free.
+/// The library version, such as `"0.1.0"`, which `BREE_VERSION` in
+/// `include/bree.h` must match. Static: do not free.
 #[unsafe(no_mangle)]
 pub extern "C" fn bree_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
@@ -219,7 +220,8 @@ pub unsafe extern "C" fn bree_close(engine: *mut BreeEngine) {
 /// Evaluate `rule` with `input` (JSON, `input_len` bytes). With a non-null
 /// `fingerprint`, refuse with `types_mismatch` unless the rule's types match.
 ///
-/// Returns `{"rule", "digest", "output"}` or `{"error": {"code", "message", "violations"?}}`.
+/// Returns `{"rule", "digest", "fingerprint", "output"}` or
+/// `{"error": {"code", "message", "violations"?}}`.
 ///
 /// # Safety
 /// `engine` came from [`bree_open`]; `rule` is a NUL-terminated string;

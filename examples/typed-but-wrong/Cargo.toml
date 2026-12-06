@@ -10,6 +10,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-bree = { path = "../../crates/bree" }
+bree = { package = "bree-rules", path = "../../crates/bree" }
 
 [workspace]

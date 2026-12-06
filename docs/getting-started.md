@@ -92,13 +92,14 @@ $ echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
 {
   "rule": "free_shipping",
   "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
+  "fingerprint": "ef6a9cd84918712d",
   "output": {
     "free": true
   }
 }
 ```
 
-The digest identifies the exact source that decided: the rule and every module it requires. Log it with a decision and you can always find the code that made it.
+The digest identifies the exact source that decided: the rule and every module it requires. The fingerprint identifies the rule's `Input` and `Output` types, the contract the decision was made under. Log both with a decision and you can always find the code that made it.
 
 ## Call it from Rust
 

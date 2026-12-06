@@ -12,7 +12,9 @@ The engine hashes the contents of the rules directory every interval (1 second b
 2. every test passes;
 3. every rule the application was built with is still there, with the same `Input` and `Output` types (the [fingerprint check](guarantees.md#load-time)).
 
-If any of these fails, the change is refused and the previous rules keep serving. The engine does not check the same refused files again; the next edit triggers a new attempt. Evaluations in flight are never interrupted, and each one uses either the old rules or the new ones, never a mix.
+If any of these fails, the change is refused and the previous rules keep serving. The engine does not check the same refused files again; the next edit triggers a new attempt. Evaluations in flight are never interrupted, and each one uses either the old rules or the new ones, never a mix. Reloads take turns: when the background thread and a call to `Engine::reload` notice a change at the same time, one loads it and the other finds it already in place, so older files never replace newer ones.
+
+To ship rule changes to production this way, check each change against the application's build before it goes out, and switch the directory in one step: [Shipping rule changes](shipping-rule-changes.md).
 
 A new rule can be added while the application runs, but code that uses it through generated types needs a rebuild. It can be evaluated by name straight away.
 
@@ -55,7 +57,7 @@ let engine = bree::Engine::builder()
     .build()?;
 ```
 
-`Engine::reload()` checks for changes immediately and returns `Ok(true)` if new rules were loaded. It retries a refused change, so it is also the way to try again after fixing something outside the rules directory.
+`Engine::reload()` checks for changes immediately and returns `Ok(true)` if new rules were loaded. It retries a refused change, so it is also the way to try again after fixing something outside the rules directory. The `on_reload` hook runs before the next reload starts, so it must not call `Engine::reload()` itself.
 
 ## Cost
 

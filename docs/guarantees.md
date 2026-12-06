@@ -11,6 +11,8 @@ Bree checks rules at several points: while you edit, when your application build
 | A test that passes impossible input or expects an impossible output | type checking of test files | same |
 | Logic that is wrong but well typed (`>` for `>=`) | the rule's tests | `bree check`, `cargo build`, `go generate`, load and reload |
 | Rust or Go code using a field the rule does not have | the Rust or Go compiler, against generated types | `cargo build`, `go build` |
+| A rule that uses something the sandbox removes, such as `os.time()` or `print` | the type checker, which knows they are gone | same |
+| A rules change the deployed application would refuse | `bree check --expect`, against the build's manifest ([Shipping rule changes](shipping-rule-changes.md)) | CI, before the deploy |
 | An application running against rules whose types changed since it was built | the fingerprint check | load and reload |
 | Input that does not match `Input`, or a value the rule rejects with `invalid` | input validation | every call: `invalid_input` |
 | Output that escapes its type, for example through a cast to `any` | output validation | every call: `invalid_output` |
@@ -38,7 +40,7 @@ rules/shipment_eligibility.luau: changed its Input or Output types since this ap
 
 A rule the application was built with that has gone missing is refused the same way.
 
-At startup that stops the application from starting. On a reload it keeps the rules that were already serving. Either way, generated types and the rules they describe never disagree at run time. Callers that evaluate by name can send the fingerprint they were built with (the `Bree-Fingerprint` header in the [HTTP API](http-api.md)) and get `types_mismatch` instead of a decision.
+At startup that stops the application from starting. On a reload it keeps the rules that were already serving. To find out before a deploy rather than at it, check the rules against the application's manifest with `bree check --expect` ([Shipping rule changes](shipping-rule-changes.md)). Either way, generated types and the rules they describe never disagree at run time. Callers that evaluate by name can send the fingerprint they were built with (the `Bree-Fingerprint` header in the [HTTP API](http-api.md)) and get `types_mismatch` instead of a decision.
 
 ## Call time
 

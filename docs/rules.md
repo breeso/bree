@@ -124,6 +124,8 @@ A rule runs in a sandbox, so the same input always gives the same output. It has
 - `os` (no clock), `debug`, `print`;
 - `loadstring`, `getfenv`, `setfenv`, `newproxy`, `collectgarbage`, `gcinfo`.
 
+The type checker knows they are gone, so a rule that uses one fails its check (`Unknown global 'os'`) rather than its first call. The libraries a rule does get are read-only: a rule cannot replace `string.format` for the rules after it, and each call starts from a fresh VM anyway.
+
 There is no `io`, no network, and no `require` outside the rules directory. Everything a rule needs comes in through its `Input`: pass the date, the customer's tier or the carrier's limits in, rather than looking them up. That keeps rules easy to test, and every decision reproducible from its input and digest.
 
 Every evaluation also runs under step, memory and time limits; see [The runtime](runtime.md).

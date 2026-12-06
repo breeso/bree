@@ -34,6 +34,8 @@ cargo fmt --all --check
 cargo build --workspace --locked
 target/debug/bree --rules examples/laravel-rust/rules check
 target/debug/bree --rules crates/bree/tests/rules check
+cargo run --locked -q -p bree-example-laravel-rust --example bree-manifest > target/bree-manifest.json
+target/debug/bree --rules examples/laravel-rust/rules check --expect target/bree-manifest.json
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 bash scripts/typed-but-wrong.sh

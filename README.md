@@ -103,7 +103,7 @@ Rust and Go run the engine inside your process, with no server and no network ho
 - **Tests.** `test` and `expect` in `*.test.luau`. They run with `bree check`, `cargo build`, `go generate`, and every time an application loads the rules.
 - **Constraints.** `invalid(field, message)` rejects input the types allow but the business does not. Callers get a 422-style error naming the field.
 - **Runtime.** Each call runs in a fresh sandbox with no files, network, clock or randomness, under step, memory and time limits. Input and output are checked against the rule's types on every call.
-- **History.** Rules are files in your repository, so Git is their history and review is a pull request. Every decision carries a digest of the exact source that made it.
+- **History.** Rules are files in your repository, so Git is their history and review is a pull request. Every decision carries a digest of the exact source that made it, and the fingerprint of the types it was made under.
 - **Reloading (optional).** An application can watch a rules directory. A change is used only once it type checks and its tests pass; otherwise the last good rules stay.
 
 [What each check guarantees](docs/guarantees.md), and what it does not.
@@ -114,7 +114,7 @@ Rust and Go run the engine inside your process, with no server and no network ho
 | --- | --- |
 | Start | [Getting started](docs/getting-started.md) · [Editor setup](docs/editors.md) · [The bree command](docs/cli.md) |
 | Writing rules | [Rules and types](docs/rules.md) · [Tests](docs/testing.md) · [Guarantees](docs/guarantees.md) |
-| Running rules | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) |
+| Running rules | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) · [Shipping rule changes](docs/shipping-rule-changes.md) |
 | Calling Bree | [Rust](docs/rust.md) · [Laravel Rust](docs/laravel-rust.md) · [Go and Laravel Go](https://github.com/breeso/bree-go) · [HTTP API](docs/http-api.md) |
 
 The same pages are at [bree.so/docs](https://bree.so/docs/).

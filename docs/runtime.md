@@ -15,11 +15,12 @@ The result is a decision:
 {
   "rule": "free_shipping",
   "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
+  "fingerprint": "ef6a9cd84918712d",
   "output": { "free": true }
 }
 ```
 
-`digest` is a SHA-256 of the rule's source and the source of every module it requires, directly or not. Store it next to decisions you need to explain later: with the input and the digest, you can find the exact code and run the decision again.
+`digest` is a SHA-256 of the rule's source and the source of every module it requires, directly or not. `fingerprint` is a hash of the rule's `Input` and `Output` types, the same one generated code is checked against. Store both next to decisions you need to explain later: with the input and the digest, you can find the exact code and run the decision again. In Rust, [`Builder::on_decide`](rust.md#keeping-a-decision-log) hands every decision to your code as it is made.
 
 A decision whose answer is no (`{ "free": false }`) is a successful evaluation. Errors are for evaluations that produced no decision.
 
@@ -36,7 +37,9 @@ A decision whose answer is no (`{ "free": false }`) is a successful evaluation. 
 {"error":{"code":"memory_limit_exceeded","message":"the rule tried to use more than 16777216 bytes of memory"}}
 ```
 
-Business rules rarely get near these; they exist so a mistake such as a loop that never ends fails one call instead of hanging a request thread. Tests run under the same limits, so a test that sends a rule into an endless loop fails instead of hanging the build. Change them in Rust with [`Builder::limits`](rust.md#loading-rules) and in Go with `bree.WithLimits`.
+Business rules rarely get near these; they exist so a mistake such as a loop that never ends fails one call instead of hanging a request thread. Tests run under the same limits, so a test that sends a rule into an endless loop fails instead of hanging the build. Change them in Rust with [`Builder::limits`](rust.md#loading-rules), in Go with `bree.WithLimits`, and on the [command line](cli.md) with `--max-steps`, `--max-memory-bytes` and `--timeout-ms`.
+
+The limits hold inside the standard library too: a pattern in `string.find` that backtracks for too long, or a `table.sort` comparison that never returns, stops at the step or time limit like any loop. A rule that passes a limit fails even if it catches the error with `pcall`.
 
 ## Errors
 
@@ -66,6 +69,8 @@ A `rule_error` message gives the file and line:
 ```json
 {"error":{"code":"rule_error","message":"boom.luau:5: boom"}}
 ```
+
+Messages longer than 2 KB are cut short, ending in `... (N more bytes)`.
 
 ## Cost
 

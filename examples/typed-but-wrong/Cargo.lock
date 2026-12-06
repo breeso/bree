@@ -59,16 +59,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bree"
-version = "0.1.0"
-dependencies = [
- "bree-core",
- "bree-macros",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "bree-core"
 version = "0.1.0"
 dependencies = [
@@ -88,7 +78,7 @@ dependencies = [
 name = "bree-example-typed-but-wrong"
 version = "0.1.0"
 dependencies = [
- "bree",
+ "bree-rules",
 ]
 
 [[package]]
@@ -96,6 +86,16 @@ name = "bree-macros"
 version = "0.1.0"
 dependencies = [
  "bree-core",
+]
+
+[[package]]
+name = "bree-rules"
+version = "0.1.0"
+dependencies = [
+ "bree-core",
+ "bree-macros",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

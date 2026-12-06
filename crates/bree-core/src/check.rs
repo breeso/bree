@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use luau_analysis::frontend::resolver::ModuleInfo;
+use luau_analysis::module::Symbol;
 use luau_analysis::{
     DefinitionEnvironment, FileResolver, Frontend, FrontendOptions, ModuleName, NullConfigResolver,
     SourceCode, SourceCodeType, TypeCheckLimits,
@@ -120,6 +121,16 @@ pub(crate) fn type_check(files: &Arc<BTreeMap<String, String>>, rules: &[String]
     };
     if let Err(e) = frontend.register_builtin_globals(DefinitionEnvironment::Globals) {
         return internal("could not start", &e);
+    }
+    // The runtime does not install these, so a rule that uses one should
+    // not type check: it would only fail when it runs.
+    {
+        let mut globals = frontend.global_types_mut(DefinitionEnvironment::Globals);
+        let scope = globals.global_scope();
+        let bindings = &mut globals.scopes_mut().get_mut(scope).bindings;
+        for name in crate::runtime::REMOVED_GLOBALS {
+            bindings.remove(&Symbol::global_name(name));
+        }
     }
     let globals = frontend.global_scope(DefinitionEnvironment::Globals);
     match frontend.load_definition_file(globals, DEFINITIONS, "@bree", false) {

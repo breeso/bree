@@ -4,6 +4,7 @@ mod rules {
 
 use rules::billing::refunds;
 use rules::free_shipping::{self, Country, Input};
+use rules::routing;
 
 #[test]
 fn generated_types_call_the_rule() {
@@ -19,6 +20,10 @@ fn generated_types_call_the_rule() {
     .unwrap();
     assert!(decision.output.free);
     assert_eq!(decision.rule, "free_shipping");
+    assert_eq!(
+        decision.fingerprint,
+        <free_shipping::Rule as bree::Rule>::FINGERPRINT
+    );
 
     let input = refunds::Input {
         lines: vec![
@@ -55,13 +60,70 @@ fn the_bundle_lists_every_file_and_fingerprint() {
         [
             "billing/refunds.luau",
             "free_shipping.luau",
-            "free_shipping.test.luau"
+            "free_shipping.test.luau",
+            "routing.luau"
         ]
     );
     let names: Vec<&str> = rules::RULES.rules.iter().map(|r| r.name).collect();
-    assert_eq!(names, ["billing/refunds", "free_shipping"]);
+    assert_eq!(names, ["billing/refunds", "free_shipping", "routing"]);
     assert_eq!(
         <free_shipping::Rule as bree::Rule>::FINGERPRINT,
         rules::RULES.rules[1].fingerprint
     );
+}
+
+#[test]
+fn the_bundle_writes_its_manifest() {
+    let manifest = rules::RULES.expected();
+    assert_eq!(manifest.bree, bree::VERSION);
+    let pairs: Vec<(&str, &str)> = manifest
+        .rules
+        .iter()
+        .map(|r| (r.name.as_str(), r.fingerprint.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            (
+                "billing/refunds",
+                <refunds::Rule as bree::Rule>::FINGERPRINT
+            ),
+            (
+                "free_shipping",
+                <free_shipping::Rule as bree::Rule>::FINGERPRINT
+            ),
+            ("routing", <routing::Rule as bree::Rule>::FINGERPRINT),
+        ]
+    );
+    assert_eq!(
+        bree::Manifest::from_json(&manifest.to_json()).unwrap(),
+        manifest
+    );
+
+    // And the manifest accepts the rules it came from.
+    let engine = bree::Engine::embedded(&rules::RULES).unwrap();
+    let loaded = bree::check_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rules"),
+        bree::Limits::default(),
+    );
+    let comparison = manifest.compare(&loaded.rules.unwrap(), "tests/rules");
+    assert!(
+        comparison.ok() && comparison.new.is_empty(),
+        "{comparison:?}"
+    );
+    assert_eq!(engine.rules().len(), 3);
+}
+
+#[test]
+fn a_field_named_rule_does_not_clash_with_the_rule_type() {
+    let engine = bree::Engine::embedded(&rules::RULES).unwrap();
+    let input = routing::Input {
+        rule: routing::InputRule {
+            name: "refunds".into(),
+            priority: 9,
+        },
+    };
+    let decision = engine.decide::<routing::Rule>(&input).unwrap();
+    assert_eq!(decision.output.queue, "urgent");
+    assert_eq!(routing::decide(&engine, &input).unwrap(), decision);
 }

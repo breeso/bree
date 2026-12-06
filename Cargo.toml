@@ -26,9 +26,10 @@ rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/breeso/bree"
 homepage = "https://bree.so"
+keywords = ["rules-engine", "business-rules", "luau", "lua", "validation"]
 
 [workspace.dependencies]
-bree = { path = "crates/bree", version = "0.1.0" }
+bree = { package = "bree-rules", path = "crates/bree", version = "0.1.0" }
 bree-core = { path = "crates/bree-core", version = "0.1.0" }
 bree-macros = { path = "crates/bree-macros", version = "0.1.0" }
 bree-server = { path = "crates/bree-server", version = "0.1.0" }
@@ -46,7 +47,7 @@ thiserror = "2"
 sha2 = "0.10"
 tempfile = "3"
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 clap = { version = "4", features = ["derive", "env"] }
 proc-macro2 = "1"
 

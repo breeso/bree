@@ -127,10 +127,17 @@ struct Defs {
 }
 
 impl Defs {
-    fn build(types: &RuleTypes) -> Defs {
+    /// `reserved` are names the generated code uses for itself, which inline
+    /// types must not take.
+    fn build(types: &RuleTypes, reserved: &[&str]) -> Defs {
         let mut d = Defs {
             defs: Vec::new(),
-            taken: types.named.keys().cloned().collect(),
+            taken: types
+                .named
+                .keys()
+                .cloned()
+                .chain(reserved.iter().map(|r| r.to_string()))
+                .collect(),
         };
         for name in &types.order {
             let named = &types.named[name];
@@ -249,9 +256,32 @@ fn rust_variant(value: &str) -> String {
     pascal(value)
 }
 
-/// The Rust items for one rule: its types, `Rule` and `decide`.
-fn rust_rule(rule: &RuleInfo, indent: &str, out: &mut String) -> Result<(), String> {
-    let defs = Defs::build(&rule.types);
+/// Names the Rust for each rule declares besides the rule's own types.
+const RUST_RESERVED: &[&str] = &["Rule"];
+
+/// The Rust items for one rule: its types, `Rule` and `decide`. `modules`
+/// are the rules in folders under this one, which become modules beside
+/// these items.
+fn rust_rule(
+    rule: &RuleInfo,
+    modules: &[&String],
+    indent: &str,
+    out: &mut String,
+) -> Result<(), String> {
+    for name in rule.types.named.keys() {
+        if RUST_RESERVED.contains(&name.as_str()) {
+            return Err(format!(
+                "declares a type named {name}, but the Rust Bree generates for each rule has its own {name}; rename the type"
+            ));
+        }
+        if modules.contains(&name) {
+            return Err(format!(
+                "declares a type named {name}, but the rule {}/{name} becomes a Rust module of that name beside it; rename the type",
+                rule.name
+            ));
+        }
+    }
+    let defs = Defs::build(&rule.types, RUST_RESERVED);
     for def in &defs.defs {
         match def {
             Def::Struct { name, doc, fields } => {
@@ -452,8 +482,9 @@ fn emit(node: &Tree, indent: &str, out: &mut String, problems: &mut Vec<Problem>
         }
         let _ = writeln!(out, "{indent}pub mod {} {{", rust_ident(name));
         let inner = format!("{indent}    ");
+        let modules: Vec<&String> = child.children.keys().collect();
         if let Some(rule) = &child.rule
-            && let Err(e) = rust_rule(rule, &inner, out)
+            && let Err(e) = rust_rule(rule, &modules, &inner, out)
         {
             problems.push(Problem::new(crate::join(root, &rule.path), e));
         }
@@ -495,12 +526,28 @@ fn go_name(s: &str) -> String {
 }
 
 /// Hands out names unique within the generated package.
-#[derive(Default)]
 struct GoNames {
     taken: BTreeSet<String>,
 }
 
 impl GoNames {
+    /// Every name is free except `Rules`, the bundle the file declares.
+    fn new() -> GoNames {
+        GoNames {
+            taken: BTreeSet::from(["Rules".to_string()]),
+        }
+    }
+
+    /// The name of a rule's `bree.Rule` value: its name, or with `Rule`
+    /// after it when that is taken, as `Rules` is for `rules.luau`.
+    fn claim_rule(&mut self, name: String) -> String {
+        if self.taken.contains(&name) {
+            self.claim(format!("{name}Rule"))
+        } else {
+            self.claim(name)
+        }
+    }
+
     fn claim(&mut self, name: String) -> String {
         let mut unique = name.clone();
         let mut n = 2;
@@ -549,13 +596,13 @@ fn go_type(ty: &Ty, names: &BTreeMap<String, String>) -> String {
 /// to the generated file, `.` when the rules sit in the package directory.
 pub fn go(rules: &RuleSet, package: &str, root: &str) -> String {
     let mut body = String::new();
-    let mut names = GoNames::default();
+    let mut names = GoNames::new();
     let mut needs_json = false;
     let mut specs = Vec::new();
 
     for rule in rules.rules.values() {
         let prefix = go_name(&rule.name);
-        let defs = Defs::build(&rule.types);
+        let defs = Defs::build(&rule.types, &[]);
         let local: BTreeMap<String, String> = defs
             .defs
             .iter()
@@ -569,7 +616,7 @@ pub fn go(rules: &RuleSet, package: &str, root: &str) -> String {
                 )
             })
             .collect();
-        let value = names.claim(prefix.clone());
+        let value = names.claim_rule(prefix.clone());
         let (input, output) = (&local["Input"], &local["Output"]);
 
         let _ = writeln!(
@@ -709,5 +756,69 @@ mod tests {
         assert_eq!(go_name("USD_rate"), "USDRate");
         assert_eq!(go_name("A"), "A");
         assert_eq!(go_name("changed_mind"), "ChangedMind");
+    }
+
+    fn load(files: &[(&str, &str)]) -> Arc<RuleSet> {
+        crate::rules::load(
+            files
+                .iter()
+                .map(|(p, s)| (p.to_string(), s.to_string()))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    const RULE_FIELD: &str = "export type Input = { rule: { name: string } }\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n";
+
+    #[test]
+    fn generated_rust_keeps_its_own_names_free() {
+        // A field named `rule` holding a table would become `struct Rule`,
+        // beside the generated `Rule`.
+        let code = rust(&load(&[("check.luau", RULE_FIELD)]), "rules", Embed::Inline).unwrap();
+        assert!(code.contains("pub struct InputRule {"), "{code}");
+        assert!(code.contains("pub rule: InputRule,"), "{code}");
+        assert_eq!(code.matches("pub struct Rule;").count(), 1);
+
+        // A type the rule names itself cannot be renamed: it is refused.
+        let named = "export type Rule = { name: string }\nexport type Input = { rule: Rule }\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n";
+        let problems = rust(&load(&[("check.luau", named)]), "rules", Embed::Inline).unwrap_err();
+        assert_eq!(
+            problems[0].to_string(),
+            "rules/check.luau: declares a type named Rule, but the Rust Bree generates for each rule has its own Rule; rename the type"
+        );
+
+        // So is a type named like a rule in the folder beside it.
+        let parent = "export type refunds = { n: number }\nexport type Input = { r: refunds }\nexport type Output = { ok: boolean }\nreturn function(input: Input): Output return { ok = true } end\n";
+        let problems = rust(
+            &load(&[
+                ("billing.luau", parent),
+                ("billing/refunds.luau", RULE_FIELD),
+            ]),
+            "rules",
+            Embed::Inline,
+        )
+        .unwrap_err();
+        assert!(
+            problems[0]
+                .to_string()
+                .contains("the rule billing/refunds becomes a Rust module of that name"),
+            "{:?}",
+            problems
+        );
+    }
+
+    #[test]
+    fn a_rule_named_rules_does_not_take_the_bundle_name_in_go() {
+        let plain = "export type Input = { n: number }
+export type Output = { ok: boolean }
+return function(input: Input): Output return { ok = true } end
+";
+        let code = go(&load(&[("rules.luau", plain)]), "rules", ".");
+        assert!(code.contains("var Rules = bree.Bundle{"), "{code}");
+        assert!(
+            code.contains("var RulesRule = bree.Rule[RulesInput, RulesOutput]"),
+            "{code}"
+        );
+        assert_eq!(code.matches("var Rules ").count(), 1);
     }
 }

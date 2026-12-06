@@ -1,10 +1,18 @@
 # The bree command
 
 ```bash
-cargo install --git https://github.com/breeso/bree bree-cli
+cargo install bree-cli
 ```
 
 Every command takes `--rules <dir>` (or `BREE_RULES`), the rules directory, which defaults to `rules`.
+
+`check`, `run` and `serve` also take the [limits](runtime.md#limits) of one evaluation, the same three the Rust `Builder::limits` sets. Tests run under them too:
+
+| Option | Default | |
+| --- | --- | --- |
+| `--max-steps <n>` | `1000000` | steps one evaluation may take (roughly, loop iterations and calls) |
+| `--max-memory-bytes <bytes>` | `16777216` | memory one evaluation may allocate |
+| `--timeout-ms <ms>` | `1000` | wall-clock time one evaluation may take |
 
 ## `bree init`
 
@@ -59,6 +67,21 @@ FAIL free_shipping  1 of 3 tests failed
 }
 ```
 
+### `--expect <manifest>`
+
+Also checks the rules against the manifest of an application build: the rules it was compiled with and the fingerprint of each one's types. It fails when a rule the application was built with is missing or has different `Input` or `Output` types, since the application would refuse the directory. Rules the manifest does not list are reported and allowed.
+
+```console
+$ bree --rules rules check --expect bree-manifest.json
+ok   shipment_eligibility  8 tests passed
+
+1 rule, 8 tests passed
+
+ok   bree-manifest.json: every rule the application was built with is here, with the same types
+```
+
+With `--json`, the report gains an `expect` object with `file`, `bree`, `ok`, `problems` and `new`. [Shipping rule changes](shipping-rule-changes.md) shows how to write the manifest and where the check fits in a deploy.
+
 ## `bree run <rule>`
 
 Evaluates a rule once and prints the decision. The input is read from standard input, or from a file with `--input`:
@@ -68,6 +91,7 @@ $ echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
 {
   "rule": "free_shipping",
   "digest": "sha256:f7c9611f58d4f678cfc0ae1b74b66a9f69e51dc05aad015e1f54b18e5917855c",
+  "fingerprint": "ef6a9cd84918712d",
   "output": {
     "free": true
   }
@@ -88,3 +112,5 @@ Serves the [HTTP API](http-api.md), and picks up changes to the rules as they pa
 $ bree serve --addr 127.0.0.1:7171 --reload-ms 1000
 bree 0.1.0 serving 1 rule from rules on http://127.0.0.1:7171
 ```
+
+`--max-concurrent` caps how many evaluations run at once (the number of CPUs by default), and `--max-wait-ms` how long a request waits for one to finish before it gets 503 (500 by default). The [HTTP API](http-api.md) page lists every option.

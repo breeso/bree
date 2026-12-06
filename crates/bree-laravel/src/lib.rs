@@ -24,11 +24,17 @@
 //! | --- | --- | --- |
 //! | `BREE_RULES` | (empty) | A rules directory to load and watch. Empty uses the compiled-in rules. |
 //! | `BREE_RELOAD_INTERVAL_MS` | `1000` | How often to look for changes in `BREE_RULES`. `0` loads once. |
+//!
+//! A decision runs Luau on the thread that asks for it. Most rules take a
+//! fraction of a millisecond, so handlers call them directly. For a rule
+//! that can run long, [`Bree::decide_async`] moves the evaluation to the
+//! blocking pool so it does not hold up the handler's async worker.
 
 use std::ops::Deref;
+use std::sync::Arc;
 use std::time::Duration;
 
-use bree::{Bundle, Engine, EvalError, LoadError, ReloadEvent};
+use bree::{Builder, Bundle, Decision, Engine, EvalError, LoadError, ReloadEvent, Rule};
 use laravel::config::{Config, Env, Section};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
@@ -53,9 +59,23 @@ pub struct Bree {
     engine: Engine,
 }
 
+/// A change to the engine's [`Builder`], for [`BreeServiceProvider::configure`].
+type Configure = Arc<dyn Fn(Builder) -> Builder + Send + Sync>;
+
 impl Bree {
     /// Load the rules. The provider calls this for you.
     pub fn open(bundle: &'static Bundle, config: &BreeConfig) -> Result<Bree, LoadError> {
+        Bree::open_with(bundle, config, |builder| builder)
+    }
+
+    /// Load the rules, letting `configure` change the [`Builder`] after
+    /// the settings are applied: to add [`Builder::on_decide`], or set
+    /// [`Builder::limits`].
+    pub fn open_with(
+        bundle: &'static Bundle,
+        config: &BreeConfig,
+        configure: impl FnOnce(Builder) -> Builder,
+    ) -> Result<Bree, LoadError> {
         let mut builder = Engine::builder().bundle(bundle);
         if !config.rules.is_empty() {
             builder = builder.dir(&config.rules);
@@ -66,13 +86,74 @@ impl Bree {
             }
         }
         Ok(Bree {
-            engine: builder.build()?,
+            engine: configure(builder).build()?,
         })
     }
 
     pub fn engine(&self) -> &Engine {
         &self.engine
     }
+
+    /// [`Engine::decide`] on the blocking pool, through
+    /// `laravel::task::spawn_blocking`, so a long evaluation does not hold
+    /// up the async worker that awaits it. Use it for rules that can run
+    /// long, such as ones that loop over large inputs, or when a burst of
+    /// requests would otherwise keep every worker busy evaluating. A short
+    /// rule is quicker called directly, without the hand-off.
+    ///
+    /// Takes the input by value, since it moves to another thread. Call it
+    /// inside the application (a handler, job or command): it needs the
+    /// application's context, which it carries to the evaluation together
+    /// with the tracing span.
+    pub async fn decide_async<R>(&self, input: R::Input) -> Result<Decision<R::Output>, EvalError>
+    where
+        R: Rule + 'static,
+        R::Input: Send + 'static,
+        R::Output: Send + 'static,
+    {
+        let engine = self.engine.clone();
+        blocking(move || engine.decide::<R>(&input)).await
+    }
+
+    /// [`Engine::decide_value`] on the blocking pool, as
+    /// [`Bree::decide_async`] does it: JSON in, such as a request body, and
+    /// typed output.
+    pub async fn decide_value_async<R>(
+        &self,
+        input: serde_json::Value,
+    ) -> Result<Decision<R::Output>, EvalError>
+    where
+        R: Rule + 'static,
+        R::Output: Send + 'static,
+    {
+        let engine = self.engine.clone();
+        blocking(move || engine.decide_value::<R>(input)).await
+    }
+
+    /// [`Engine::evaluate`] on the blocking pool, as [`Bree::decide_async`]
+    /// does it: any rule by name, with JSON in and out.
+    pub async fn evaluate_async(
+        &self,
+        rule: impl Into<String>,
+        input: serde_json::Value,
+    ) -> Result<Decision<serde_json::Value>, EvalError> {
+        let engine = self.engine.clone();
+        let rule = rule.into();
+        blocking(move || engine.evaluate(&rule, &input)).await
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    evaluate: impl FnOnce() -> Result<T, EvalError> + Send + 'static,
+) -> Result<T, EvalError> {
+    laravel::task::spawn_blocking(evaluate)
+        .await
+        .unwrap_or_else(|e| {
+            Err(EvalError::new(
+                bree::ErrorCode::RuleError,
+                format!("the evaluation panicked: {e}"),
+            ))
+        })
 }
 
 /// A refused change goes to the log as a warning with every problem, so an
@@ -115,12 +196,35 @@ pub fn error_response(error: &EvalError) -> Response {
 /// built with.
 pub struct BreeServiceProvider {
     bundle: &'static Bundle,
+    configure: Option<Configure>,
 }
 
 impl BreeServiceProvider {
     /// `bundle` is the `RULES` that `bree::rules!` generates.
     pub fn new(bundle: &'static Bundle) -> Self {
-        BreeServiceProvider { bundle }
+        BreeServiceProvider {
+            bundle,
+            configure: None,
+        }
+    }
+
+    /// Change the engine's [`Builder`] before it loads, after the settings
+    /// from the environment are applied. For example, to keep a decision
+    /// log:
+    ///
+    /// ```ignore
+    /// BreeServiceProvider::new(&rules::RULES).configure(|builder| {
+    ///     builder.on_decide(|d| {
+    ///         tracing::info!(rule = d.rule, digest = d.digest, fingerprint = d.fingerprint, "decided");
+    ///     })
+    /// })
+    /// ```
+    pub fn configure(
+        mut self,
+        configure: impl Fn(Builder) -> Builder + Send + Sync + 'static,
+    ) -> Self {
+        self.configure = Some(Arc::new(configure));
+        self
     }
 }
 
@@ -131,9 +235,17 @@ impl ServiceProvider for BreeServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let bundle = self.bundle;
-        app.singleton(async move |app| {
-            let config = app.config().section::<BreeConfig>();
-            Bree::open(bundle, config).map_err(|e| laravel::abort_with(500, e.to_string()))
+        let configure = self.configure.clone();
+        app.singleton(move |app| {
+            let configure = configure.clone();
+            async move {
+                let config = app.config().section::<BreeConfig>();
+                Bree::open_with(bundle, config, |builder| match &configure {
+                    Some(configure) => configure(builder),
+                    None => builder,
+                })
+                .map_err(|e| laravel::abort_with(500, e.to_string()))
+            }
         });
     }
 

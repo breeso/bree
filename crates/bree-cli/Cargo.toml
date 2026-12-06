@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://bree.so/docs/cli/"
+readme = "README.md"
+keywords.workspace = true
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "bree"

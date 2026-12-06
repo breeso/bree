@@ -85,6 +85,7 @@ fn open_evaluate_close() {
 
     let listed = take(unsafe { bree_rules(engine) });
     let fingerprint = listed[0]["fingerprint"].as_str().unwrap().to_string();
+    assert_eq!(decision["fingerprint"], fingerprint.as_str());
     assert_eq!(
         evaluate(engine, "shipment_eligibility", Some(&fingerprint), PARCEL)["rule"],
         "shipment_eligibility"
@@ -172,4 +173,12 @@ fn generate_go_checks_first() {
 fn version() {
     let v = unsafe { CStr::from_ptr(bree_version()) }.to_str().unwrap();
     assert_eq!(v, env!("CARGO_PKG_VERSION"));
+
+    // bree-go compares the library's version with the header's.
+    let header = include_str!("../include/bree.h");
+    let line = format!("#define BREE_VERSION \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(
+        header.lines().any(|l| l == line),
+        "include/bree.h must say {line}"
+    );
 }

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security issue
+    url: https://github.com/breeso/bree/security/advisories/new
+    about: A way to escape the sandbox, exceed a limit or crash the host. Report it privately, as SECURITY.md describes, not in a public issue.
+  - name: Documentation
+    url: https://bree.so/docs/
+    about: How to write, test and run rules.

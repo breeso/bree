@@ -39,6 +39,11 @@ jobs:
           target/debug/bree --rules examples/laravel-rust/rules check
           target/debug/bree --rules crates/bree/tests/rules check
 
+      - name: The example's rules match the build's manifest
+        run: |
+          cargo run --locked -q -p bree-example-laravel-rust --example bree-manifest > target/bree-manifest.json
+          target/debug/bree --rules examples/laravel-rust/rules check --expect target/bree-manifest.json
+
       - name: Test (engine, macro, CLI, HTTP API, Laravel Rust example)
         run: cargo test --workspace --locked
 

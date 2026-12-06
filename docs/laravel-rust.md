@@ -67,8 +67,8 @@ The example's tests send requests through the application: `cargo test -p bree-e
 
 ```toml
 [dependencies]
-bree = { git = "https://github.com/breeso/bree" }
-bree-laravel = { git = "https://github.com/breeso/bree" }
+bree-rules = "0.1"
+bree-laravel = "0.1"
 ```
 
 ### 2. Compile the rules in
@@ -151,6 +151,20 @@ route.post("/shipments/eligibility", shipments::eligibility);
 
 When your code builds the input itself, call the generated function instead: `shipment_eligibility::decide(&bree, &input)`.
 
+### Blocking or async
+
+`decide`, `decide_value` and `evaluate` run the rule on the handler's own thread. That is the right call for most rules, which take a fraction of a millisecond: the example's takes about 0.14 ms. While a rule runs, though, the async worker that called it can do nothing else. A rule that loops over large inputs, or that can run up to its time limit, holds the worker that long, and a burst of such requests can occupy every worker at once.
+
+For those, `Bree` has async versions that run the evaluation on the blocking pool, through `laravel::task::spawn_blocking`, and keep the application's context and tracing span:
+
+```rust
+let decision = bree.decide_value_async::<shipment_eligibility::Rule>(input).await;
+let decision = bree.decide_async::<shipment_eligibility::Rule>(parcel).await;   // input by value
+let decision = bree.evaluate_async("shipment_eligibility", input).await;        // by name, JSON out
+```
+
+They return the same `Result<Decision, EvalError>` as the plain calls. Use the plain call for short rules, and the async one for heavy rules or for routes that see traffic spikes.
+
 `error_response` renders an error the way the [HTTP API](http-api.md) does: `{"error": {"code", "message", "violations"}}` with the code's status, such as 422 for `invalid_input`. A body that is not JSON never reaches Bree: `request.json()` fails first, and Laravel answers with its own 400.
 
 ## Configuration
@@ -161,6 +175,20 @@ When your code builds the input itself, call the generated function instead: `sh
 | `BREE_RELOAD_INTERVAL_MS` | `1000` | How often to look for changes in `BREE_RULES`. `0` loads once at startup. |
 
 Reloads and refused changes are logged through `tracing`, as above.
+
+To change the engine beyond these settings, such as to set its [limits](runtime.md#limits) or keep a [decision log](rust.md#keeping-a-decision-log), pass a function to `configure`. It gets the `bree::Builder` after the settings are applied:
+
+```rust
+providers.add(
+    bree_laravel::BreeServiceProvider::new(&rules::RULES).configure(|builder| {
+        builder.on_decide(|d| {
+            tracing::info!(rule = d.rule, digest = d.digest, fingerprint = d.fingerprint, "bree: decided");
+        })
+    }),
+);
+```
+
+The hook runs for every decision, on the thread that made it. Redacting what the log must not keep is up to the application.
 
 ## Testing
 
@@ -176,4 +204,4 @@ Tests built with `#[laravel::test]` boot the whole application, rules included. 
 
 ## Deploying
 
-With `BREE_RULES` empty, the rules are part of the binary: deploy the application as usual, and every rule change goes through your build, its tests and your review. If you set `BREE_RULES` in production, ship the rules directory with the application; changes made there are used once they pass, and logged either way.
+With `BREE_RULES` empty, the rules are part of the binary: deploy the application as usual, and every rule change goes through your build, its tests and your review. If you set `BREE_RULES` in production, ship the rules directory with the application; changes made there are used once they pass, and logged either way. [Shipping rule changes](shipping-rule-changes.md) checks each change against the build before it goes out; the example writes its build's manifest with `cargo run --example bree-manifest`.

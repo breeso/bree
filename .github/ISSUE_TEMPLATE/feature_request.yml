@@ -1,0 +1,34 @@
+name: Feature request
+description: Something Bree should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what gets in the way today. A real rule or workflow helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could work, from your rule or your application's side. Code or commands are welcome.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do now
+      description: Workarounds you use, or other approaches you considered.
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Where it applies
+      multiple: true
+      options:
+        - Writing rules and tests
+        - The bree command
+        - bree serve (HTTP API)
+        - Rust
+        - Laravel Rust
+        - Go (bree-go)
+        - Other

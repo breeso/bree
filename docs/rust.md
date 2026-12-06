@@ -2,8 +2,10 @@
 
 ```toml
 [dependencies]
-bree = { git = "https://github.com/breeso/bree" }
+bree-rules = "0.1"
 ```
+
+The package is `bree-rules`, because the name `bree` on crates.io belongs to an unrelated crate. Its library is `bree`, so code writes `bree::rules!` and `bree::Engine`. Do not rename the dependency: the code the macro generates refers to `::bree`.
 
 Requires Rust 1.99 or newer and a C++ compiler. For a Laravel Rust application, see [Laravel Rust](laravel-rust.md), which builds on everything here.
 
@@ -25,7 +27,9 @@ When everything passes, it generates:
 | `rules::<rule>::Input`, `Output` | structs for the rule's types, with every type they use: `Country`, `ServiceLimit`, and so on |
 | `rules::<rule>::Rule` | a marker type implementing `bree::Rule`, for `Engine::decide::<Rule>` |
 | `rules::<rule>::decide(&engine, &input)` | evaluates the rule; the same as `engine.decide::<Rule>(&input)` |
-| `rules::RULES` | a `bree::Bundle`: every rule source, embedded in the binary, and each rule's fingerprint |
+| `rules::RULES` | a `bree::Bundle`: every rule source, embedded in the binary, and each rule's fingerprint. `RULES.expected()` returns them as a `Manifest` for [`bree check --expect`](shipping-rule-changes.md) |
+
+An inline table type is named after its field: `address: { ... }` becomes `Address`. A name the generated code already uses gets its parent's name in front, so a field `rule` holding a table becomes `InputRule`, beside the `Rule` marker. A rule cannot declare a type named `Rule` itself, nor one named like a rule in the folder beside it, since that rule becomes a module of the same name; Bree reports either as a problem.
 
 Structs derive `Debug`, `Clone`, `PartialEq`, `Serialize` and `Deserialize`. String unions become enums that also derive `Copy`, `Eq`, `Hash` and `Ord`, and have `as_str()` and `Display` returning the Luau string: `Country::Ca.as_str() == "CA"`. Luau comments become doc comments, so your editor shows them on hover.
 
@@ -60,6 +64,7 @@ let engine = bree::Engine::builder()
         timeout: Duration::from_secs(1),
     })
     .on_reload(|event| { /* log it */ })
+    .on_decide(|decision| { /* keep a decision log */ })
     .build()?;
 ```
 
@@ -78,7 +83,8 @@ let decision = free_shipping::decide(&engine, &Input {
 })?;
 
 decision.output.free;   // bool
-decision.digest;        // "sha256:..."
+decision.digest;        // "sha256:...", the source that decided
+decision.fingerprint;   // "ef6a9cd84918712d", the Input and Output types it decided under
 decision.rule;          // "free_shipping"
 ```
 
@@ -98,6 +104,35 @@ let decision = engine.evaluate("free_shipping", &serde_json::json!({
 ```
 
 `evaluate_expecting(rule, Some(fingerprint), &input)` does the same but fails with `types_mismatch` unless the loaded rule has that fingerprint. It is for callers that generated their own types from the rules, such as other languages.
+
+### From async code
+
+Every call above runs the rule on the calling thread, and returns when the rule does: about 0.14 ms for a typical rule ([Cost](runtime.md#cost)). In an async handler, a call that short is fine to make directly. A rule that can run long, up to its time limit, holds up the async worker while it does, and so does a burst of calls. For those, move the call to Tokio's blocking pool:
+
+```rust
+let engine = engine.clone();
+let decision = tokio::task::spawn_blocking(move || free_shipping::decide(&engine, &input)).await??;
+```
+
+Laravel Rust applications get this as `Bree::decide_async` ([Laravel Rust](laravel-rust.md#blocking-or-async)).
+
+## Keeping a decision log
+
+`Builder::on_decide` calls your hook after every successful decision, on the thread that made it, with what a decision log needs:
+
+```rust
+let engine = bree::Engine::builder()
+    .bundle(&rules::RULES)
+    .on_decide(|d| {
+        // d.rule, d.digest, d.fingerprint, d.input and d.output (JSON), d.duration
+        tracing::info!(rule = d.rule, digest = d.digest, fingerprint = d.fingerprint, ms = d.duration.as_secs_f64() * 1000.0, "decided");
+    })
+    .build()?;
+```
+
+Evaluations that fail do not call it; their error goes to the caller. Without a hook, a decision costs nothing extra.
+
+The hook sees the input and output as they are, personal data included. Redact what you must not store before you store it: Bree does not know which fields are sensitive. The caller waits for the hook, so keep it quick, and send slow writes such as database inserts to a channel or a queue.
 
 ## Errors
 
@@ -123,6 +158,6 @@ match free_shipping::decide(&engine, &input) {
 | --- | --- |
 | `engine.rules()` | every loaded rule: name, digest, fingerprint |
 | `engine.rule(name)` | one rule, with its types |
-| `engine.reload()` | look for changes now; `Ok(true)` if new rules were loaded |
+| `engine.reload()` | look for changes now; `Ok(true)` if new rules were loaded. Reloads take turns, so concurrent calls never install older files over newer ones |
 | `engine.last_reload_error()` | why the latest change was refused, until one is accepted |
 | `bree::check_dir(path, limits)` | check and test a directory without loading it, as `bree check` does |

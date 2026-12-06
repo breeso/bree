@@ -52,7 +52,8 @@ enum Trip {
     Time,
 }
 
-const REMOVED_GLOBALS: &[&str] = &[
+/// Luau globals a rule does not get. The type checker refuses them too.
+pub(crate) const REMOVED_GLOBALS: &[&str] = &[
     "print",
     "gcinfo",
     "collectgarbage",
@@ -187,14 +188,19 @@ impl Vm {
 
     /// Check the input, call the rule, check and convert what it returns.
     pub(crate) fn call_rule(&self, rule: &RuleInfo, input: &Json) -> Result<Json, EvalError> {
-        call_in(
+        let result = call_in(
             &self.lua,
             &self.rules,
             rule,
             self.limits,
             Input::Json(input),
-        )
-        .map_err(|e| self.reclassify(e))
+        );
+        // A rule that passed a limit fails, even if it caught the error with
+        // `pcall` and returned something afterwards.
+        match self.tripped.get() {
+            Some(trip) => Err(tripped_error(trip, self.limits)),
+            None => result,
+        }
     }
 
     /// Turn a Luau error into an [`EvalError`], noticing tripped limits.
@@ -205,13 +211,6 @@ impl Vm {
     /// Whether a limit stopped this VM.
     pub(crate) fn tripped(&self) -> bool {
         self.tripped.get().is_some()
-    }
-
-    fn reclassify(&self, error: EvalError) -> EvalError {
-        match self.tripped.get() {
-            Some(trip) if error.code == ErrorCode::RuleError => tripped_error(trip, self.limits),
-            _ => error,
-        }
     }
 }
 
@@ -395,7 +394,25 @@ fn classify(error: &LuaError, tripped: Option<Trip>, limits: Limits) -> EvalErro
     if let Some(e) = decode(&message) {
         return e;
     }
-    EvalError::new(ErrorCode::RuleError, message)
+    EvalError::new(ErrorCode::RuleError, shorten(message))
+}
+
+/// The longest error message a rule can raise, in bytes. Longer ones are
+/// cut, so `error(string.rep("x", 1e6))` does not become a megabyte of
+/// response or log.
+const MAX_MESSAGE: usize = 2048;
+
+fn shorten(mut message: String) -> String {
+    if message.len() > MAX_MESSAGE {
+        let mut end = MAX_MESSAGE;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut = message.len() - end;
+        message.truncate(end);
+        message.push_str(&format!("... ({cut} more bytes)"));
+    }
+    message
 }
 
 /// The text of a Luau error, without the stack traceback.

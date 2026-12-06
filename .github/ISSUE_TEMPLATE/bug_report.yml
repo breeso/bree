@@ -1,0 +1,55 @@
+name: Bug report
+description: Bree did something wrong, such as a wrong decision, a crash, or an error that does not explain itself.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. A way for a rule to escape the sandbox, run past its limits or crash the host is a security issue: report it privately, as [SECURITY.md](https://github.com/breeso/bree/blob/main/SECURITY.md) describes, not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran, and what Bree printed or returned. Paste errors as text.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: rule
+    attributes:
+      label: The rule and its input
+      description: The smallest rule, test or input that shows the problem. Leave out anything private.
+      render: lua
+  - type: input
+    id: version
+    attributes:
+      label: Bree version
+      description: "`bree --version`, or the bree-rules version in Cargo.lock"
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Where you use it
+      multiple: true
+      options:
+        - The bree command (check, run, init)
+        - bree serve (HTTP API)
+        - Rust (bree::rules!, Engine)
+        - Laravel Rust (bree-laravel)
+        - The C library (bree-ffi)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and Rust version (`rustc --version`)
+      placeholder: "Ubuntu 24.04, rustc 1.99.0"

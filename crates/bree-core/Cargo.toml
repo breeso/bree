@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/bree-core"
+readme = "README.md"
+keywords.workspace = true
+categories = ["development-tools", "config"]
 
 [dependencies]
 mlua.workspace = true

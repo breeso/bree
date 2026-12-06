@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/bree-laravel"
+readme = "README.md"
+keywords.workspace = true
+categories = ["web-programming"]
 
 [dependencies]
 tracing = "0.1"

@@ -60,7 +60,7 @@ If the rule has a typo, returns the wrong shape, or fails a test, `cargo build` 
 Requires Rust 1.99+ and a C++ compiler. The first install builds Luau from source and takes a few minutes.
 
 ```bash
-cargo install --git https://github.com/breeso/bree bree-cli
+cargo install bree-cli
 bree init     # writes an example rule, its tests, and editor types to rules/
 bree check    # type checks the rules and runs the tests
 echo '{"order_total_cents": 8000, "country": "CA"}' | bree run free_shipping
@@ -89,7 +89,7 @@ FAIL free_shipping  1 of 3 tests failed
 
 | Your application | Start here |
 | --- | --- |
-| Rust | [Getting started](docs/getting-started.md#call-it-from-rust), then [Rust](docs/rust.md) |
+| Rust | `cargo add bree-rules`, then [Getting started](docs/getting-started.md#call-it-from-rust) and [Rust](docs/rust.md) |
 | Laravel Rust | [Laravel Rust](docs/laravel-rust.md): a service provider and an example app |
 | Go | [bree-go](https://github.com/breeso/bree-go): `go generate` checks the rules and writes Go types |
 | Laravel Go | [Laravel Go](https://github.com/breeso/bree-go/blob/main/docs/laravel-go.md): a package and an example app |
@@ -103,7 +103,7 @@ Rust and Go run the engine inside your process, with no server and no network ho
 - **Tests.** `test` and `expect` in `*.test.luau`. They run with `bree check`, `cargo build`, `go generate`, and every time an application loads the rules.
 - **Constraints.** `invalid(field, message)` rejects input the types allow but the business does not. Callers get a 422-style error naming the field.
 - **Runtime.** Each call runs in a fresh sandbox with no files, network, clock or randomness, under step, memory and time limits. Input and output are checked against the rule's types on every call.
-- **History.** Rules are files in your repository, so Git is their history and review is a pull request. Every decision carries a digest of the exact source that made it.
+- **History.** Rules are files in your repository, so Git is their history and review is a pull request. Every decision carries a digest of the exact source that made it, and the fingerprint of the types it was made under.
 - **Reloading (optional).** An application can watch a rules directory. A change is used only once it type checks and its tests pass; otherwise the last good rules stay.
 
 [What each check guarantees](docs/guarantees.md), and what it does not.
@@ -114,14 +114,14 @@ Rust and Go run the engine inside your process, with no server and no network ho
 | --- | --- |
 | Start | [Getting started](docs/getting-started.md) · [Editor setup](docs/editors.md) · [The bree command](docs/cli.md) |
 | Writing rules | [Rules and types](docs/rules.md) · [Tests](docs/testing.md) · [Guarantees](docs/guarantees.md) |
-| Running rules | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) |
+| Running rules | [The runtime](docs/runtime.md) · [Reloading](docs/reloading.md) · [Shipping rule changes](docs/shipping-rule-changes.md) |
 | Calling Bree | [Rust](docs/rust.md) · [Laravel Rust](docs/laravel-rust.md) · [Go and Laravel Go](https://github.com/breeso/bree-go) · [HTTP API](docs/http-api.md) |
 
 The same pages are at [bree.so/docs](https://bree.so/docs/).
 
 ## Status
 
-Bree is at 0.1. It is not on crates.io yet, so depend on it from Git. Go support runs on Linux (amd64 and arm64) and builds the engine library from source. Expect breaking changes before 1.0; they will be listed in the release notes.
+Bree is at 0.1, on crates.io as [`bree-rules`](https://crates.io/crates/bree-rules) (the name `bree` belongs to an unrelated crate; the library is still `bree`) and [`bree-cli`](https://crates.io/crates/bree-cli). Go support runs on Linux (amd64 and arm64) and builds the engine library from source. Expect breaking changes before 1.0; they will be listed in the release notes.
 
 ## Contributing
 

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -81,9 +82,15 @@ async fn evaluates_a_rule() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["rule"], "shipment_eligibility");
     assert_eq!(
+        body["fingerprint"],
+        engine().rules()[0].fingerprint.as_str()
+    );
+    assert_eq!(
         body["output"],
         json!({ "eligible": false, "reason": "overweight" })
     );
+    let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["rule", "digest", "fingerprint", "output"]);
 }
 
 #[tokio::test]
@@ -130,4 +137,127 @@ async fn a_stale_fingerprint_is_refused() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], "types_mismatch");
+}
+
+/// A rule that spins until its time limit unless `n` is 0.
+fn slow_engine(timeout: Duration) -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("spin.luau"),
+        "--!strict\nexport type Input = { n: int }\nexport type Output = { n: int }\n\nreturn function(input: Input): Output\n\tif input.n > 0 then\n\t\twhile true do end\n\tend\n\treturn { n = input.n }\nend\n",
+    )
+    .unwrap();
+    let engine = Engine::builder()
+        .dir(dir.path())
+        .limits(bree::Limits {
+            max_steps: u64::MAX,
+            timeout,
+            ..bree::Limits::default()
+        })
+        .build()
+        .unwrap();
+    (dir, engine)
+}
+
+async fn post(router: &axum::Router, body: &str) -> (StatusCode, Option<String>, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/rules/spin")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        retry,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_past_the_concurrency_cap_wait_then_get_503() {
+    let (_dir, engine) = slow_engine(Duration::from_millis(600));
+    let router = bree_server::router_with(
+        engine,
+        bree_server::Options {
+            max_concurrent: 1,
+            max_wait: Duration::from_millis(50),
+        },
+    );
+
+    // One slow evaluation takes the only slot.
+    let slow = tokio::spawn({
+        let router = router.clone();
+        async move { post(&router, r#"{"n": 1}"#).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The next request waits 50 ms, then is turned away.
+    let started = Instant::now();
+    let (status, retry, body) = post(&router, r#"{"n": 0}"#).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(started.elapsed() >= Duration::from_millis(50));
+    assert_eq!(retry.as_deref(), Some("1"));
+    assert_eq!(body["error"]["code"], "busy");
+    assert_eq!(
+        body["error"]["message"],
+        "the server is already running 1 evaluation and none finished within 50 ms; try again shortly"
+    );
+
+    // Health checks do not wait for a slot.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The slow one ends at its time limit and frees the slot.
+    let (status, _, body) = slow.await.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["code"], "execution_limit_exceeded");
+    let (status, _, body) = post(&router, r#"{"n": 0}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_waits_briefly_gets_the_next_free_slot() {
+    let (_dir, engine) = slow_engine(Duration::from_millis(200));
+    let router = bree_server::router_with(
+        engine,
+        bree_server::Options {
+            max_concurrent: 1,
+            max_wait: Duration::from_secs(5),
+        },
+    );
+    let slow = tokio::spawn({
+        let router = router.clone();
+        async move { post(&router, r#"{"n": 1}"#).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (status, _, body) = post(&router, r#"{"n": 0}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["output"], json!({ "n": 0 }));
+    slow.await.unwrap();
+
+    assert_eq!(
+        bree_server::Options::default().max_wait,
+        Duration::from_millis(500)
+    );
+    assert!(bree_server::Options::default().max_concurrent >= 1);
 }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bree::{CheckReport, Engine, Limits};
-use clap::{Parser, Subcommand};
+use bree::{CheckReport, Comparison, Engine, Limits, Manifest};
+use clap::{Args, Parser, Subcommand};
 
 /// Bree: business rules in Luau, type checked and tested before they run.
 #[derive(Parser)]
@@ -25,6 +25,12 @@ enum Command {
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also fail if an application built with this manifest would refuse the rules: a rule
+        /// it was built with is missing or has different Input or Output types.
+        #[arg(long, value_name = "MANIFEST")]
+        expect: Option<PathBuf>,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
     /// Evaluate a rule once and print the decision as JSON. Exits 2 if the rule makes no decision.
     Run {
@@ -33,6 +39,8 @@ enum Command {
         /// A JSON file with the input. Reads standard input when left out.
         #[arg(long)]
         input: Option<PathBuf>,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
     /// Serve the HTTP API, picking up changes to the rules as they pass their checks.
     Serve {
@@ -41,9 +49,42 @@ enum Command {
         /// How often to look for changes to the rules, in milliseconds. 0 loads them once.
         #[arg(long, default_value_t = 1000)]
         reload_ms: u64,
+        /// Evaluations to run at once [default: the number of CPUs].
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_concurrent: Option<u32>,
+        /// How long a request waits for a free evaluation before it gets 503, in milliseconds.
+        #[arg(long, default_value_t = 500)]
+        max_wait_ms: u64,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
     /// Start a rules directory: an example rule, its tests, and type definitions for your editor.
     Init,
+}
+
+/// The limits of one evaluation, as `Builder::limits` takes them. Tests run
+/// under them too.
+#[derive(Args)]
+struct LimitArgs {
+    /// Steps one evaluation may take (roughly, loop iterations and calls).
+    #[arg(long, value_name = "N", default_value_t = Limits::default().max_steps)]
+    max_steps: u64,
+    /// Memory one evaluation may allocate, in bytes.
+    #[arg(long, value_name = "BYTES", default_value_t = Limits::default().max_memory_bytes)]
+    max_memory_bytes: usize,
+    /// Wall-clock time one evaluation may take, in milliseconds.
+    #[arg(long, value_name = "MS", default_value_t = Limits::default().timeout.as_millis() as u64)]
+    timeout_ms: u64,
+}
+
+impl LimitArgs {
+    fn limits(&self) -> Limits {
+        Limits {
+            max_steps: self.max_steps,
+            max_memory_bytes: self.max_memory_bytes,
+            timeout: Duration::from_millis(self.timeout_ms),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -60,20 +101,41 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let root = cli.rules;
     match cli.command {
-        Command::Check { json } => {
-            let report = bree::check_dir(&root, Limits::default());
+        Command::Check {
+            json,
+            expect,
+            limits,
+        } => {
+            let manifest = match &expect {
+                Some(path) => Some(read_manifest(path)?),
+                None => None,
+            };
+            let report = bree::check_dir(&root, limits.limits());
+            let comparison = match (&manifest, &report.rules) {
+                (Some(manifest), Some(rules)) => Some(manifest.compare(rules, &shown(&root))),
+                _ => None,
+            };
+            let expected = expect.as_deref().zip(manifest.as_ref());
             if json {
-                print_json(&report, &root);
+                print_json(&report, &root, expected, comparison.as_ref());
             } else {
                 print_report(&report, &root);
+                if let (Some((path, manifest)), Some(comparison)) = (expected, &comparison) {
+                    print_comparison(path, manifest, comparison);
+                }
             }
-            Ok(if report.ok() {
+            let ok = report.ok() && comparison.as_ref().is_none_or(Comparison::ok);
+            Ok(if ok {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
             })
         }
-        Command::Run { rule, input } => {
+        Command::Run {
+            rule,
+            input,
+            limits,
+        } => {
             let text = match &input {
                 Some(path) => std::fs::read_to_string(path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
@@ -85,7 +147,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     s
                 }
             };
-            let engine = Engine::open(&root).map_err(|e| e.to_string())?;
+            let engine = Engine::builder()
+                .dir(&root)
+                .limits(limits.limits())
+                .build()
+                .map_err(|e| e.to_string())?;
             let result = serde_json::from_str::<serde_json::Value>(&text)
                 .map_err(|e| {
                     bree::EvalError::new(
@@ -112,8 +178,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
             }
         }
-        Command::Serve { addr, reload_ms } => {
-            let mut builder = Engine::builder().dir(&root);
+        Command::Serve {
+            addr,
+            reload_ms,
+            max_concurrent,
+            max_wait_ms,
+            limits,
+        } => {
+            let mut builder = Engine::builder().dir(&root).limits(limits.limits());
             if reload_ms > 0 {
                 builder = builder
                     .reload_every(Duration::from_millis(reload_ms))
@@ -140,9 +212,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 plural(names.len()),
                 shown(&root)
             );
+            let options = bree_server::Options {
+                max_concurrent: max_concurrent
+                    .map_or_else(bree_server::default_max_concurrent, |n| n as usize),
+                max_wait: Duration::from_millis(max_wait_ms),
+            };
             let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
             runtime
-                .block_on(bree_server::serve(engine, addr))
+                .block_on(bree_server::serve(engine, addr, options))
                 .map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
@@ -230,7 +307,53 @@ fn print_report(report: &CheckReport, root: &Path) {
     }
 }
 
-fn print_json(report: &CheckReport, root: &Path) {
+fn read_manifest(path: &Path) -> Result<Manifest, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", shown(path)))?;
+    Manifest::from_json(&text).map_err(|e| format!("{}: {e}", shown(path)))
+}
+
+/// After the report: whether an application built with the manifest would
+/// load these rules.
+fn print_comparison(path: &Path, manifest: &Manifest, comparison: &Comparison) {
+    println!();
+    if !manifest.bree.is_empty() && manifest.bree != bree::VERSION {
+        println!(
+            "note: {} was written by Bree {}, and this is Bree {}; fingerprints from another version may differ",
+            shown(path),
+            manifest.bree,
+            bree::VERSION
+        );
+    }
+    for p in &comparison.problems {
+        println!("{p}");
+    }
+    for name in &comparison.new {
+        println!(
+            "new  {name}: the application was not built with it, so it can only evaluate it by name"
+        );
+    }
+    if comparison.ok() {
+        println!(
+            "ok   {}: every rule the application was built with is here, with the same types",
+            shown(path)
+        );
+    } else {
+        let n = comparison.problems.len();
+        println!(
+            "FAIL {}: the application would refuse these rules ({n} problem{})",
+            shown(path),
+            plural(n)
+        );
+    }
+}
+
+fn print_json(
+    report: &CheckReport,
+    root: &Path,
+    expected: Option<(&Path, &Manifest)>,
+    comparison: Option<&Comparison>,
+) {
     let root = shown(root);
     let rules: Vec<serde_json::Value> = report
         .rules
@@ -251,7 +374,18 @@ fn print_json(report: &CheckReport, root: &Path) {
             })
         })
         .collect();
-    let out = serde_json::json!({ "ok": report.ok(), "rules": rules, "problems": problems, "tests": tests });
+    let mut out = serde_json::json!({ "ok": report.ok(), "rules": rules, "problems": problems, "tests": tests });
+    if let Some((path, manifest)) = expected {
+        let ok = comparison.is_some_and(Comparison::ok);
+        out["ok"] = serde_json::json!(report.ok() && ok);
+        out["expect"] = serde_json::json!({
+            "file": shown(path),
+            "bree": manifest.bree,
+            "ok": ok,
+            "problems": comparison.map(|c| c.problems.clone()).unwrap_or_default(),
+            "new": comparison.map(|c| c.new.clone()).unwrap_or_default(),
+        });
+    }
     println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
 }
 
